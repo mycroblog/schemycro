@@ -228,6 +228,9 @@ const (
 	// ChangeSequence changes the options or the owner of a sequence; its current value is kept.
 	ChangeSequence ChangeKind = "change sequence"
 
+	// ChangeComment sets, changes or removes the comment of an object (see Change.Object).
+	ChangeComment ChangeKind = "change comment"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -271,7 +274,9 @@ type Change struct {
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
 	// change is about: a constraint's name, or the column of an unnamed SQLite column
 	// constraint. It is empty for a change of the table itself and for an unnamed SQLite table
-	// constraint.
+	// constraint. For ChangeComment, it names the object and its kind, such as "table t",
+	// "column t.c", "constraint t.k", "index i", "trigger t.x", or the signature of a function,
+	// a domain or another object that has one (see Function.Signature).
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
 	// type, a default, an expression, or the definition of a constraint, an index, a view, a
@@ -386,6 +391,7 @@ func Diff(current, desired *Schema) []Change {
 		}
 		out = append(out, diffTable(ct, dt)...)
 	}
+	out = append(out, diffComments(current, desired)...)
 	SortChanges(out)
 	return out
 }

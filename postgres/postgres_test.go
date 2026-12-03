@@ -303,7 +303,8 @@ FROM pg_class WHERE relname = 'v' AND relnamespace = $1::regnamespace`, name).Sc
 	d := postgres.New(name)
 	// Renaming a column of the view makes the plan drop it and create it again.
 	des, err := d.Desired(ctx, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
-CREATE VIEW v AS SELECT id, b AS body FROM t`)
+CREATE VIEW v AS SELECT id, b AS body FROM t;
+COMMENT ON VIEW v IS 'it''s v'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +350,8 @@ FROM pg_proc WHERE proname = 'f' AND pronamespace = $1::regnamespace`, name).Sca
 	before := state()
 	d := postgres.New(name)
 	// Changing the return type makes the plan drop the function and create it again.
-	des, err := d.Desired(ctx, c, `CREATE FUNCTION f(x integer) RETURNS bigint LANGUAGE sql AS 'SELECT x'`)
+	des, err := d.Desired(ctx, c, `CREATE FUNCTION f(x integer) RETURNS bigint LANGUAGE sql AS 'SELECT x';
+COMMENT ON FUNCTION f(integer) IS 'it''s f'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +506,8 @@ FROM pg_class WHERE relname = 'm' AND relnamespace = $1::regnamespace`, name).Sc
 	before := state()
 	d := postgres.New(name)
 	des, err := d.Desired(ctx, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
-CREATE MATERIALIZED VIEW m AS SELECT id, b AS body FROM t`)
+CREATE MATERIALIZED VIEW m AS SELECT id, b AS body FROM t;
+COMMENT ON MATERIALIZED VIEW m IS 'it''s m'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -796,6 +799,75 @@ func TestAggregateChanges(t *testing.T) {
 		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeFunction {
 			t.Errorf("%s: Diff = %v, want a change of the aggregate", tc.to, changes)
 		}
+	}
+}
+
+func TestCommentsAreRead(t *testing.T) {
+	const ddl = `CREATE TABLE t (id integer PRIMARY KEY, a text, b integer, CONSTRAINT t_b CHECK (b > 0));
+CREATE INDEX t_a ON t (a);
+CREATE VIEW v AS SELECT id, a FROM t;
+CREATE MATERIALIZED VIEW m AS SELECT id, a FROM t;
+CREATE INDEX m_id ON m (id);
+CREATE FUNCTION f(x integer) RETURNS integer LANGUAGE sql AS 'SELECT x';
+CREATE FUNCTION g() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION g();
+CREATE POLICY p ON t USING (true);
+CREATE RULE r AS ON DELETE TO v DO INSTEAD NOTHING;
+CREATE STATISTICS st (dependencies) ON a, b FROM t;
+CREATE COLLATION co FROM "C";
+CREATE FUNCTION eq3(a integer, b integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT a = b';
+CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = eq3);
+CREATE OPERATOR FAMILY fam USING hash;
+CREATE OPERATOR CLASS cls FOR TYPE integer USING btree AS OPERATOR 1 <, FUNCTION 1 btint4cmp(integer, integer);
+CREATE TEXT SEARCH DICTIONARY dict (TEMPLATE = simple);
+CREATE TEXT SEARCH CONFIGURATION cfg (PARSER = default);
+CREATE DOMAIN pos AS integer CONSTRAINT pos_check CHECK (VALUE > 0);
+CREATE TYPE pt AS (x integer, y integer);
+CREATE TYPE span AS RANGE (SUBTYPE = integer);
+CREATE SEQUENCE seq;`
+	targets := map[string]string{
+		"table t": "TABLE t", "column t.a": "COLUMN t.a", "constraint t.t_b": "CONSTRAINT t_b ON t",
+		"index t_a": "INDEX t_a", "view v": "VIEW v", "column v.id": "COLUMN v.id",
+		"materialized view m": "MATERIALIZED VIEW m", "column m.a": "COLUMN m.a", "index m_id": "INDEX m_id",
+		"f(integer)": "FUNCTION f(integer)", "trigger t.tg": "TRIGGER tg ON t", "policy t.p": "POLICY p ON t",
+		"rule v.r": "RULE r ON v", "statistics st": "STATISTICS st", "collation co": "COLLATION co",
+		"operator ===(integer, integer)":   "OPERATOR === (integer, integer)",
+		"operator class cls USING btree()": "OPERATOR CLASS cls USING btree",
+		"operator family fam USING hash()": "OPERATOR FAMILY fam USING hash",
+		"text search dictionary dict()":    "TEXT SEARCH DICTIONARY dict",
+		"text search configuration cfg()":  "TEXT SEARCH CONFIGURATION cfg",
+		"domain pos()":                     "DOMAIN pos", "constraint pos.pos_check": "CONSTRAINT pos_check ON DOMAIN pos",
+		"type pt()": "TYPE pt", "column pt.x": "COLUMN pt.x", "range span()": "TYPE span",
+		"sequence seq()": "SEQUENCE seq",
+	}
+	ctx := t.Context()
+	c := conn(t)
+	d := postgres.New(schema(t, c, ""))
+	cur, err := d.Desired(ctx, c, ddl)
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	commented := ddl
+	for key, target := range targets {
+		commented += ";\nCOMMENT ON " + target + " IS '" + key + "'"
+	}
+	des, err := d.Desired(ctx, c, commented)
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	read := map[string]string{}
+	for _, ch := range schemycro.Diff(cur, des) {
+		if ch.Kind == schemycro.ChangeComment && ch.From == "" {
+			read[ch.Object] = ch.To
+		}
+	}
+	for key := range targets {
+		if read[key] != key {
+			t.Errorf("the comment on %s is read as %q", key, read[key])
+		}
+	}
+	if len(read) != len(targets) {
+		t.Errorf("%d comments are read, want %d: %v", len(read), len(targets), read)
 	}
 }
 

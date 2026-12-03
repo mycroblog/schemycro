@@ -15,7 +15,7 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   PostgreSQL's sequences (`serial` included), identity columns, domains, composite and range types, collations,
   operators, operator classes and families, text search dictionaries and configurations, exclusion constraints, extended
   statistics, row-level security and policies, rules, table and column options, materialized views, functions,
-  aggregates and procedures.
+  aggregates and procedures, and the comments on all of these.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -116,7 +116,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
   dropped after them, and takes its owner (`OWNED BY`) once the owning column exists, after losing one that goes. An
   identity column changes in place (`ADD GENERATED`, `SET GENERATED` with its sequence's options, `DROP IDENTITY`),
   which keeps its sequence's current value; a column made an identity column has its sequence set after its greatest
-  value (its least, when it counts down), unless the sequence starts beyond it.
+  value (its least, when it counts down), unless the sequence starts beyond it. Comments (`COMMENT ON`) are set once
+  their objects exist, changed and removed, and set again on the objects the plan drops and creates again.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -147,8 +148,8 @@ type (`AddRange`, `DropRange`, `ChangeRange`; PostgreSQL only), a sequence (`Add
 only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
 `ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger
 on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for
-`ENABLE`/`DISABLE`), or a function, aggregate or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL
-only).
+`ENABLE`/`DISABLE`), a function, aggregate or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL
+only), or the comment of any of these (`ChangeComment`, with `Change.Object` naming the object; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or

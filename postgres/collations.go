@@ -72,6 +72,9 @@ func collations(changes []schemycro.Change, des *schemycro.Schema, renamed map[s
 	return first, last
 }
 
+// temporaryName is the name a collation that changes takes while the plan creates it again.
+func temporaryName(collation string) string { return "schemycro_old_" + collation }
+
 // renameCollations returns a copy of cur as it is once the collations that changes changes are
 // renamed to their temporary names, with those names: the columns that use one, and the
 // definitions that name one, name the temporary one. The plan made from the copy changes them to
@@ -82,7 +85,7 @@ func renameCollations(cur *schemycro.Schema, changes []schemycro.Change) (*schem
 	var names []string
 	for _, c := range changes {
 		if c.Kind == schemycro.ChangeCollation {
-			renamed[c.Table] = "schemycro_old_" + c.Table
+			renamed[c.Table] = temporaryName(c.Table)
 			// PostgreSQL writes the name bare when it can, quoted otherwise.
 			patterns = append(patterns, regexp.MustCompile(`COLLATE (`+regexp.QuoteMeta(c.Table)+`|`+
 				regexp.QuoteMeta(quoteIdent(c.Table))+`)([^A-Za-z0-9_$"]|$)`))
