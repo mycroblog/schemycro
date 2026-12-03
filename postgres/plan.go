@@ -12,8 +12,8 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  1. the foreign keys that change or go, and those that reference a table whose keys or
-//     column types change, are dropped, one ALTER TABLE per table;
+//  1. the foreign keys that change or go, those that reference a table whose keys or column
+//     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go are dropped;
 //  3. the tables that go are dropped;
 //  4. each table that stays gets one ALTER TABLE with all its other actions: drop constraints,
@@ -35,7 +35,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	)
 	for _, dt := range des.Tables {
 		// The indexes that dropping a regenerated column drops are created again.
-		if ct := cur.Table(dt.Name); ct != nil && regenerated(ct, dt) {
+		if ct := cur.Table(dt.Name); ct != nil && len(regenerated(ct, dt)) > 0 {
 			for _, i := range ct.Indexes {
 				if di := dt.Index(i.Name); di != nil && di.Def == i.Def && di.Unique == i.Unique {
 					dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
@@ -68,7 +68,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	var stmts []string
-	stmts = append(stmts, p.alterAll(p.dropFK)...)
+	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	stmts = append(stmts, dropTables...)
 	for _, t := range des.Tables {
@@ -78,7 +78,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	stmts = append(stmts, create...)
 	stmts = append(stmts, addIdx...)
-	stmts = append(stmts, p.alterAll(p.addFK)...)
+	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
 
@@ -107,7 +107,7 @@ func (p *planner) foreignKeys() {
 		}
 	}
 	for _, ct := range p.cur.Tables {
-		if dt := p.des.Table(ct.Name); dt != nil && regenerated(ct, dt) {
+		if dt := p.des.Table(ct.Name); dt != nil && len(regenerated(ct, dt)) > 0 {
 			keyed[ct.Name] = true
 		}
 	}
@@ -115,9 +115,16 @@ func (p *planner) foreignKeys() {
 	for _, ct := range p.cur.Tables {
 		dt := p.des.Table(ct.Name)
 		if dt == nil {
+			// A table that goes keeps its foreign keys until it goes, except those that
+			// reference another table that goes: the tables may reference each other.
+			for _, k := range ct.Constraints {
+				if k.Kind == schemycro.ForeignKey && k.References != ct.Name && dropped[k.References] {
+					p.dropFK[ct.Name] = append(p.dropFK[ct.Name], "DROP CONSTRAINT "+quoteIdent(k.Name))
+				}
+			}
 			continue
 		}
-		regen := regenerated(ct, dt)
+		regen := len(regenerated(ct, dt)) > 0
 		for _, k := range ct.Constraints {
 			if k.Kind != schemycro.ForeignKey {
 				continue
@@ -150,10 +157,10 @@ func (p *planner) foreignKeys() {
 	}
 }
 
-// alterAll makes one ALTER TABLE per table of actions, in the order of the desired tables.
-func (p *planner) alterAll(actions map[string][]string) []string {
+// alterAll makes one ALTER TABLE per table of actions, in the order of the tables of s.
+func (p *planner) alterAll(s *schemycro.Schema, actions map[string][]string) []string {
 	var out []string
-	for _, t := range p.des.Tables {
+	for _, t := range s.Tables {
 		if a := actions[t.Name]; len(a) > 0 {
 			out = append(out, alterStmt(t.Name, a))
 		}
@@ -178,7 +185,7 @@ func alterTable(ct, dt *schemycro.Table) []string {
 		if k.Kind == schemycro.ForeignKey {
 			continue
 		}
-		if dk := dt.Constraint(k.Key()); dk == nil || dk.Kind != k.Kind || dk.Def != k.Def || regen {
+		if dk := dt.Constraint(k.Key()); dk == nil || dk.Kind != k.Kind || dk.Def != k.Def || len(regen) > 0 {
 			drop = append(drop, "DROP CONSTRAINT "+quoteIdent(k.Name))
 		}
 	}
@@ -194,17 +201,19 @@ func alterTable(ct, dt *schemycro.Table) []string {
 			continue
 		}
 		col := "ALTER COLUMN " + quoteIdent(dc.Name) + " "
+		if regen[dc.Name] {
+			drop = append(drop, "DROP COLUMN "+quoteIdent(dc.Name))
+			add = append(add, "ADD COLUMN "+columnDef(dc))
+			continue
+		}
 		if cc.Generated != dc.Generated || cc.GeneratedStored != dc.GeneratedStored {
 			switch {
 			case cc.Generated != "" && dc.Generated != "" && cc.GeneratedStored == dc.GeneratedStored:
 				cols = append(cols, col+"SET EXPRESSION AS ("+dc.Generated+")")
-			case cc.Generated != "" && cc.GeneratedStored && dc.Generated == "":
+			default:
 				// The column keeps its values and becomes an ordinary one.
 				cols = append(cols, col+"DROP EXPRESSION")
 				cols = append(cols, columnAttrs(cc, dc)...)
-			default:
-				drop = append(drop, "DROP COLUMN "+quoteIdent(dc.Name))
-				add = append(add, "ADD COLUMN "+columnDef(dc))
 			}
 			continue
 		}
@@ -214,7 +223,7 @@ func alterTable(ct, dt *schemycro.Table) []string {
 		if k.Kind == schemycro.ForeignKey {
 			continue
 		}
-		if ck := ct.Constraint(k.Key()); ck == nil || ck.Kind != k.Kind || ck.Def != k.Def || regen {
+		if ck := ct.Constraint(k.Key()); ck == nil || ck.Kind != k.Kind || ck.Def != k.Def || len(regen) > 0 {
 			addCons = append(addCons, addConstraint(k))
 		}
 	}
@@ -264,22 +273,38 @@ func columnAttrs(cc, dc *schemycro.Column) []string {
 	return cols
 }
 
-// regenerated reports whether a column of the table is dropped and added again to change how it
-// is generated. Dropping it drops the indexes and constraints that use it, so the plan drops and
-// recreates all those of the table.
-func regenerated(ct, dt *schemycro.Table) bool {
+// regenerated returns the columns of the table that the plan drops and adds again: those whose
+// generation changes in a way SET EXPRESSION and DROP EXPRESSION cannot make, and the generated
+// columns that read a column whose type or collation changes, as PostgreSQL refuses that change
+// while they exist. Dropping a column drops the indexes and constraints that use it, so when the
+// set is not empty the plan drops and recreates all those of the table.
+func regenerated(ct, dt *schemycro.Table) map[string]bool {
+	out := map[string]bool{}
+	retyped := map[string]bool{}
+	for _, dc := range dt.Columns {
+		if cc := ct.Column(dc.Name); cc != nil && (cc.Type != dc.Type || cc.Collation != dc.Collation) {
+			retyped[dc.Name] = true
+		}
+	}
 	for _, dc := range dt.Columns {
 		cc := ct.Column(dc.Name)
-		if cc == nil || (cc.Generated == dc.Generated && cc.GeneratedStored == dc.GeneratedStored) {
+		if cc == nil {
+			continue
+		}
+		if cc.Generated != "" && dc.Generated != "" && slices.ContainsFunc(cc.Uses, func(u string) bool { return retyped[u] }) {
+			out[dc.Name] = true
+			continue
+		}
+		if cc.Generated == dc.Generated && cc.GeneratedStored == dc.GeneratedStored {
 			continue
 		}
 		setExpr := cc.Generated != "" && dc.Generated != "" && cc.GeneratedStored == dc.GeneratedStored
 		dropExpr := cc.Generated != "" && cc.GeneratedStored && dc.Generated == ""
 		if !setExpr && !dropExpr {
-			return true
+			out[dc.Name] = true
 		}
 	}
-	return false
+	return out
 }
 
 func createTable(t *schemycro.Table) string {

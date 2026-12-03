@@ -79,6 +79,10 @@ type Column struct {
 	Generated string
 	// GeneratedStored reports whether a generated column is stored rather than virtual.
 	GeneratedStored bool
+	// Uses lists, on PostgreSQL, the columns of the table that the expression of a generated
+	// column reads, from pg_depend. PostgreSQL refuses to change their type while the generated
+	// column exists. Diff ignores it, as the expression determines it.
+	Uses []string
 	// Def holds, on SQLite, the normalized clauses of the column definition that the other
 	// fields and the column's constraints do not represent, such as a conflict clause. It is
 	// empty on PostgreSQL.
