@@ -170,6 +170,29 @@ ORDER BY c.relname, a.attnum`, name, func(rows *sql.Rows) error {
 		return nil, err
 	}
 
+	err = scan(ctx, q, `
+SELECT c.relname, a.attname, r.attname
+FROM pg_attrdef d
+JOIN pg_class c ON c.oid = d.adrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+JOIN pg_depend dp ON dp.classid = 'pg_attrdef'::regclass AND dp.objid = d.oid
+  AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = d.adrelid AND dp.refobjsubid > 0
+JOIN pg_attribute r ON r.attrelid = d.adrelid AND r.attnum = dp.refobjsubid
+WHERE n.nspname = $1 AND c.relkind = 'r' AND a.attgenerated <> ''
+ORDER BY c.relname, a.attname, r.attname`, name, func(rows *sql.Rows) error {
+		var table, column, uses string
+		if err := rows.Scan(&table, &column, &uses); err != nil {
+			return err
+		}
+		c := tables[table].Column(column)
+		c.Uses = append(c.Uses, uses)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	// NOT NULL constraints (contype n) are read as attnotnull.
 	err = scan(ctx, q, `
 SELECT c.relname, con.conname, con.contype::text, pg_get_constraintdef(con.oid), COALESCE(r.relname, '')
