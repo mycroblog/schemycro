@@ -207,6 +207,31 @@ func TestUnsupported(t *testing.T) {
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"exclusion constraint", "t.t_r_excl", "CREATE TABLE t (r int4range, EXCLUDE USING gist (r WITH &&))"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
+		{"collation", "c", `CREATE COLLATION c FROM "C"`},
+		{"operator", "===", "CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = int4eq)"},
+		{"operator class", "oc", "CREATE OPERATOR CLASS oc FOR TYPE integer USING btree AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 btint4cmp(integer, integer)"},
+		{"operator family", "of", "CREATE OPERATOR FAMILY of USING btree"},
+		{"text search configuration", "cfg", "CREATE TEXT SEARCH CONFIGURATION cfg (COPY = english)"},
+		{"text search dictionary", "dict", "CREATE TEXT SEARCH DICTIONARY dict (TEMPLATE = simple)"},
+		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
+		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
+		{"conversion", "conv", "CREATE CONVERSION conv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"},
+		{"statistics", "st", "CREATE TABLE t (a integer, b integer); CREATE STATISTICS st ON a, b FROM t"},
+		{"policy", "t.p", "CREATE TABLE t (a integer); CREATE POLICY p ON t USING (a > 0)"},
+		{"rule", "t.r", "CREATE TABLE t (a integer); CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING"},
+		{"rule", "v.r", "CREATE TABLE t (a integer); CREATE VIEW v AS SELECT a FROM t; CREATE RULE r AS ON DELETE TO v DO INSTEAD NOTHING"},
+		{"row-level security", "t", "CREATE TABLE t (a integer); ALTER TABLE t ENABLE ROW LEVEL SECURITY"},
+		{"row-level security", "t", "CREATE TABLE t (a integer); ALTER TABLE t FORCE ROW LEVEL SECURITY"},
+		{"table inheritance", "child", "CREATE TABLE parent (a integer); CREATE TABLE child (b integer) INHERITS (parent)"},
+		{"unlogged table", "t", "CREATE UNLOGGED TABLE t (a integer)"},
+		{"storage parameters", "t", "CREATE TABLE t (a integer) WITH (fillfactor = 70)"},
+		{"storage parameters", "t", "CREATE TABLE t (a text) WITH (toast.autovacuum_enabled = false)"},
+		{"replica identity", "t", "CREATE TABLE t (a integer); ALTER TABLE t REPLICA IDENTITY FULL"},
+		{"column storage", "t.a", "CREATE TABLE t (a text STORAGE EXTERNAL)"},
+		{"column compression", "t.a", "CREATE TABLE t (a text COMPRESSION pglz)"},
+		{"column statistics target", "t.a", "CREATE TABLE t (a integer); ALTER TABLE t ALTER COLUMN a SET STATISTICS 500"},
+		{"column options", "t.a", "CREATE TABLE t (a integer); ALTER TABLE t ALTER COLUMN a SET (n_distinct = 10)"},
+		{"column storage", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STORAGE EXTERNAL"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := t.Context()
@@ -514,5 +539,21 @@ CREATE MATERIALIZED VIEW m AS SELECT id, b AS body FROM t`)
 	}
 	if after := state(); after != before {
 		t.Errorf("after the plan: %s, want %s\nplan:\n%s", after, before, strings.Join(p.Statements, ";\n"))
+	}
+}
+
+func TestExtensionMembersAreLeftOut(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	// seg creates functions, a type, operators, operator classes and families.
+	name := schema(t, c, "")
+	exec(t, c, "CREATE EXTENSION seg SCHEMA "+name)
+	t.Cleanup(func() { _, _ = c.ExecContext(context.WithoutCancel(ctx), "DROP EXTENSION IF EXISTS seg") })
+	s, err := postgres.New(name).Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if len(s.Functions) != 0 {
+		t.Errorf("Inspect read %d functions of the extension", len(s.Functions))
 	}
 }

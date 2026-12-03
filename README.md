@@ -107,7 +107,10 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
   included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
-  and range types), partitioned and foreign tables, and exclusion constraints. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
+  and range types), partitioned, foreign, unlogged and inheriting tables, exclusion constraints, collations,
+  operators, operator classes and families, text search objects, conversions, extended statistics, row-level security
+  and policies, rules, table storage parameters and replica identity, and non-default column storage, compression,
+  statistics targets and options. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
   functions, are neither read nor refused: create them before applying.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
 - **Data migrations.** A change that rows violate (a new `CHECK`, unique index, or `NOT NULL`) fails, and the whole
