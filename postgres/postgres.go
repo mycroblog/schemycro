@@ -317,6 +317,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectDomains(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectTypes(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -468,7 +471,8 @@ func own(alias string) string {
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
-// and foreign tables, types of its own other than domains (enums, and others), the members of an operator
+// and foreign tables, types of its own other than domains and composite types (enums, and
+// others), the members of an operator
 // family that belong to none of its classes, text search parsers and templates, conversions;
 // tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
@@ -478,10 +482,10 @@ func unsupported(ctx context.Context, q querier, name string) error {
 	err := scan(ctx, q, `
 SELECT kind, object FROM (
   SELECT CASE c.relkind WHEN 'S' THEN 'sequence'
-           WHEN 'p' THEN 'partitioned table' WHEN 'f' THEN 'foreign table' ELSE 'type' END AS kind,
+           WHEN 'p' THEN 'partitioned table' ELSE 'foreign table' END AS kind,
          c.relname::text AS object
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('S', 'p', 'f', 'c')
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('S', 'p', 'f')
     -- The sequence of an identity column is reported as the identity column.
     AND NOT (c.relkind = 'S' AND EXISTS (
       SELECT 1 FROM pg_depend dp WHERE dp.classid = 'pg_class'::regclass AND dp.objid = c.oid AND dp.deptype = 'i'))

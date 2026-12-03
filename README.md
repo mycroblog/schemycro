@@ -12,7 +12,7 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's domains, collations, operators, operator classes and families, text search dictionaries and
+  PostgreSQL's domains, composite types, collations, operators, operator classes and families, text search dictionaries and
   configurations, exclusion constraints, extended statistics, row-level security and policies, rules, table and column
   options, materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
@@ -103,7 +103,11 @@ err = d.Apply(ctx, conn, plan) // one transaction
   ... DROP/ADD MAPPING`), and then the indexes and stored generated columns that use it are built and computed again.
   So are domains: a domain changes its default, `NOT NULL` and checks in place (`ALTER DOMAIN`), and one whose base
   type or collation changes is dropped and created again, with its columns cast to the old base type before and back
-  after, and what uses it dropped and created again.
+  after, and what uses it dropped and created again. Composite types are created before what uses them and dropped
+  after; their attributes change in place (`ALTER TYPE ... DROP/ADD ATTRIBUTE`, `ALTER ATTRIBUTE ... TYPE`). PostgreSQL
+  refuses to change the type of an attribute while a column holds the type, so the columns that hold it, themselves
+  or through other types, are cast to text and back around that change, after the attributes are added and dropped.
+  An attribute added to such a type cannot be of a type the plan creates: that plan fails and rolls back.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -127,27 +131,29 @@ family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a text sear
 (`AddTextSearchDictionary`, `DropTextSearchDictionary`, `ChangeTextSearchDictionary`, `AddTextSearchConfiguration`,
 `DropTextSearchConfiguration`, `ChangeTextSearchConfiguration`; PostgreSQL only), a domain (`AddDomain`,
 `DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`,
-`DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck`; PostgreSQL only), a view (`AddView`, `DropView`,
-`ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which
-computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger on a table or a view
-(`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a
-function or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
+`DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck`; PostgreSQL only), a composite type
+(`AddType`, `DropType`, `AddTypeAttribute`, `DropTypeAttribute`, `ChangeTypeAttribute`; PostgreSQL only), a view
+(`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
+`ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger
+on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for
+`ENABLE`/`DISABLE`), or a function or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or
 changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`), changing a collation (`ChangeCollation`),
 which builds again the unique indexes and the constraints that use it, and making a domain `NOT NULL` or adding or
-changing a check of one (`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`).
-`Change.Destructive` is true for dropping a table or a column.
+changing a check of one (`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`), and changing the type of an
+attribute of a composite type (`ChangeTypeAttribute`).
+`Change.Destructive` is true for dropping a table, a column, or an attribute of a composite type.
 
 ## What it does not handle
 
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
-  included), identity columns, aggregates and window functions, types of the schema's own other than domains (enums,
-  composite and range types), partitioned, foreign and inheriting tables, members of an operator family outside its classes
-  (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and templates, conversions, and non-default storage,
-  compression, statistics targets and options of the columns of materialized views. On SQLite: virtual tables.
-  `Inspect` and `Desired` refuse them with an `UnsupportedError`.
+  included), identity columns, aggregates and window functions, types of the schema's own other than domains and
+  composite types (enums and range types), partitioned, foreign and inheriting tables, members of an operator family
+  outside its classes (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and templates, conversions, and
+  non-default storage, compression, statistics targets and options of the columns of materialized views. On SQLite:
+  virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`.
   Extensions, and the tables, views, sequences, functions and types they own, are neither read nor refused: create
   them before applying. A view that reads an extension's table is planned like one reading a table of another schema.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.

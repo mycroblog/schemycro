@@ -1,0 +1,8 @@
+add type
+drop type
+add type attribute
+drop type attribute
+change type attribute
+add column
+change view
+add domain

@@ -28,7 +28,25 @@ type Schema struct {
 	// Domains are the domains PostgreSQL's schema creates. They are empty on SQLite. The
 	// Functions lists of what uses one, columns of the domain included, hold its Signature.
 	Domains []*Domain
+	// Types are the composite types PostgreSQL's schema creates. They are empty on SQLite. The
+	// Functions lists of what uses one, columns of the type included, hold its Signature.
+	Types []*CompositeType
 }
+
+// CompositeType is a PostgreSQL composite type (CREATE TYPE ... AS (...)).
+type CompositeType struct {
+	Name string
+	// Attributes are its attributes in order, with their names, types and collations.
+	Attributes []*Column
+	// Def is the CREATE TYPE statement that creates it.
+	Def string
+	// Functions lists the signatures of the schema's types and domains its attributes are of.
+	// Diff ignores it.
+	Functions []string
+}
+
+// Signature identifies the type, such as "type point3()".
+func (t *CompositeType) Signature() string { return "type " + t.Name + "()" }
 
 // Domain is a PostgreSQL domain.
 type Domain struct {

@@ -68,7 +68,7 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 	}
 
 	// What calls a function, or uses an operator, an operator class, a text search object or a
-	// domain, of the schema: a column of the domain, a domain, a default
+	// type, of the schema: a column of the domain or type, a domain, a type, a default
 	// or generation expression, a constraint, an index, a statistics object, a policy, a rule, a
 	// view, or a function.
 	err = scan(ctx, q, `
@@ -91,6 +91,15 @@ WITH f AS (
   FROM pg_type a JOIN pg_type t ON t.oid = a.typelem JOIN pg_namespace n ON n.oid = t.typnamespace
   WHERE n.nspname = $1 AND t.typtype = 'd' AND t.typarray = a.oid
   UNION ALL
+  SELECT 'pg_type'::regclass, t.oid, 'type ' || t.typname || '()'
+  FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $1 AND t.typtype = 'c'
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')
+  UNION ALL
+  SELECT 'pg_type'::regclass, a.oid, 'type ' || t.typname || '()'
+  FROM pg_type a JOIN pg_type t ON t.oid = a.typelem JOIN pg_namespace n ON n.oid = t.typnamespace
+  WHERE n.nspname = $1 AND t.typtype = 'c' AND t.typarray = a.oid
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')
+  UNION ALL
   SELECT 'pg_ts_config'::regclass, c.oid, 'text search configuration ' || c.cfgname || '()'
   FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace WHERE n.nspname = $1
   UNION ALL
@@ -107,6 +116,9 @@ UNION ALL
 SELECT 'column', c.relname, a.attname, d.signature
 FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid AND c.relkind = 'r' AND d.objsubid > 0
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+UNION ALL
+SELECT 'type', c.relname, '', d.signature
+FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid AND c.relkind = 'c' AND d.objsubid > 0
 UNION ALL
 SELECT 'domain', t.typname, '', d.signature
 FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'd'
@@ -161,6 +173,12 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		case "rule":
 			if r := findRule(rulesOf(s, owner), object); r != nil {
 				r.Functions = append(r.Functions, signature)
+			}
+		case "type":
+			for _, t := range s.Types {
+				if t.Name == owner && !slices.Contains(t.Functions, signature) {
+					t.Functions = append(t.Functions, signature)
+				}
 			}
 		case "domain":
 			for _, dm := range s.Domains {
