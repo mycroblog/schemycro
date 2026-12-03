@@ -14,7 +14,7 @@ import (
 // inspectFunctions reads the functions and procedures of the schema s.Name into s, with what
 // they read and call, what calls them, and what Restore needs. The members of an extension, and
 // the functions PostgreSQL creates with a type (the constructors of a range type), are left out;
-// an aggregate or a window function is refused.
+// a window function is refused. An aggregate is read as a function (see inspectAggregates).
 func inspectFunctions(ctx context.Context, q querier, s *schemycro.Schema) error {
 	err := scan(ctx, q, `
 SELECT p.proname, oidvectortypes(p.proargtypes), p.prokind::text, quote_ident(n.nspname),
@@ -29,10 +29,7 @@ ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		if err := rows.Scan(&f.Name, &f.Args, &kind, &qualifier, &f.Def, &f.Returns, &f.Params); err != nil {
 			return err
 		}
-		switch kind {
-		case "a":
-			return &schemycro.UnsupportedError{Kind: "aggregate", Name: f.Signature()}
-		case "w":
+		if kind == "w" {
 			return &schemycro.UnsupportedError{Kind: "window function", Name: f.Signature()}
 		}
 		f.Procedure = kind == "p"
@@ -42,6 +39,9 @@ ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := inspectAggregates(ctx, q, s); err != nil {
 		return err
 	}
 
