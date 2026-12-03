@@ -73,7 +73,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
   A function or procedure changes with `CREATE OR REPLACE` when it keeps its kind, result type and parameters (names,
   modes and defaults). Otherwise it is dropped and created, as is every function that reads what goes or changes type
   as above, or calls a function so dropped; the defaults, generated columns, checks, indexes and views that call it are
-  removed before and put back after. When a body changes in place, the stored generated columns, the indexes and the
+  removed before and put back after. Functions and views are dropped, dependents first, and created in one dependency
+  order, so that a function in standard SQL can read a view. When a body changes in place, the stored generated columns, the indexes and the
   checks that call the function are computed and checked again, as PostgreSQL does not. A function created again gets
   back its owner, the privileges its owner granted, and its comment. PostgreSQL checks a PL/pgSQL body only when it
   runs: a plan can create one that fails then. A trigger that changes is dropped and created; so is one whose view is
@@ -116,6 +117,8 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 - **Comments, ownership, privileges, and storage parameters** are not compared. A view created again keeps those of
   the view itself, but not the comments and defaults of its columns. A PostgreSQL trigger created again is enabled and
   has no comment.
+- **A default, check, generated column, index or trigger that calls a function reading a view** that the plan drops
+  and creates again: the plan drops and creates such functions with the views, so the change fails and rolls back.
 - **Views and functions of other schemas** that use the managed tables or functions are not dropped around a change:
   PostgreSQL then refuses the change, and the plan rolls back. Nor does the plan know what a PL/pgSQL body or a body
   given as a string reads or calls.

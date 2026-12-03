@@ -12,27 +12,29 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  0. the triggers, then the views, that go, or that the plan drops to create again, are dropped
-//     (see objects);
+//  0. the triggers, then the views and the materialized views, that go, or that the plan drops to
+//     create again, are dropped (see objects), with the functions that read them;
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
 //     dropped;
 //  3. what calls a function that the plan drops is removed: defaults, generated columns and
 //     checks, one ALTER TABLE per table;
-//  4. the tables and the functions that go, or that the plan drops to create again, are
+//  4. the tables and the other functions that go, or that the plan drops to create again, are
 //     dropped, dependents first;
 //  5. each table that stays and calls no function that the plan creates or changes gets one
 //     ALTER TABLE with all its other actions: drop constraints, drop columns, change columns (a
 //     type change casts the values with USING), add columns, add constraints;
 //  6. the new tables are created, with their constraints other than foreign keys, and the
-//     functions are created or replaced, each after what it needs;
+//     functions are created or replaced, each after what it needs, except those that read a view
+//     the plan creates or replaces;
 //  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
 //     stored generated columns and the checks that call a function whose body changed are
 //     computed and checked again;
 //  8. the new and changed indexes are created, and those step 2 dropped;
 //  9. the foreign keys are added, one ALTER TABLE per table;
-//  10. the views are created or replaced;
+//  10. the views and the materialized views, and the functions step 6 left, are created or
+//     replaced, each after what it needs;
 //  11. the triggers are created.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
@@ -41,6 +43,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
 	p := planner{cur: cur, des: des, changes: changes}
 	p.objects()
+	p.lateFunctions()
 	p.tables()
 	p.foreignKeys()
 	var dropIdx, dropTables, addIdx []string
@@ -143,6 +146,10 @@ type planner struct {
 	// goneTriggers are the triggers the plan drops, by triggerKey, to create again if des has
 	// them.
 	goneTriggers map[string]bool
+	// lateFns are the functions created with the views rather than before the tables' actions,
+	// and earlyFns those dropped with the views rather than with the tables (see
+	// lateFunctions).
+	lateFns, earlyFns map[string]bool
 
 	// pre holds the actions of step 3 by table, alter those of steps 5 and 7, and post the
 	// tables whose actions wait for step 7.
@@ -345,7 +352,7 @@ func (p *planner) drops(tables []string) []string {
 		nodes = append(nodes, node{table: t})
 	}
 	for _, f := range p.cur.Functions {
-		if p.goneFns[f.Signature()] {
+		if sig := f.Signature(); p.goneFns[sig] && !p.earlyFns[sig] {
 			nodes = append(nodes, node{fn: f})
 		}
 	}
@@ -377,7 +384,7 @@ func (p *planner) drops(tables []string) []string {
 		if n := nodes[i]; n.table != "" {
 			out = append(out, "DROP TABLE "+quoteIdent(n.table))
 		} else {
-			out = append(out, "DROP ROUTINE "+quoteIdent(n.fn.Name)+"("+n.fn.Args+")")
+			out = append(out, dropRoutine(n.fn))
 		}
 	}
 	for i := range nodes {
@@ -402,7 +409,7 @@ func (p *planner) creates() []string {
 	}
 	made := p.made()
 	for _, f := range p.des.Functions {
-		if made[f.Signature()] {
+		if sig := f.Signature(); made[sig] && !p.lateFns[sig] {
 			nodes = append(nodes, node{fn: f})
 		}
 	}
@@ -706,4 +713,9 @@ func columnDef(c *schemycro.Column) string {
 		b.WriteString(" NOT NULL")
 	}
 	return b.String()
+}
+
+// dropRoutine returns the statement that drops the function or procedure f.
+func dropRoutine(f *schemycro.Function) string {
+	return "DROP ROUTINE " + quoteIdent(f.Name) + "(" + f.Args + ")"
 }
