@@ -28,6 +28,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 		schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
 		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
+		schemycro.AddStatistics, schemycro.DropStatistics, schemycro.ChangeStatistics,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {

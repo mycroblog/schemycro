@@ -107,6 +107,14 @@ const (
 	// creates it again and computes its rows again.
 	ChangeMaterializedView ChangeKind = "change materialized view"
 
+	// AddStatistics adds an extended statistics object to a table.
+	AddStatistics ChangeKind = "add statistics"
+	// DropStatistics drops an extended statistics object.
+	DropStatistics ChangeKind = "drop statistics"
+	// ChangeStatistics changes the definition or the statistics target of an extended
+	// statistics object.
+	ChangeStatistics ChangeKind = "change statistics"
+
 	// AddTrigger adds a trigger to a table or a view.
 	AddTrigger ChangeKind = "add trigger"
 	// DropTrigger drops a trigger.
@@ -136,9 +144,9 @@ type Change struct {
 	// Table is the table, the view or the materialized view the change is about, or the
 	// signature of the function (see Function.Signature).
 	Table string
-	// Object is the column, constraint, index, or trigger the change is about: a constraint's name, or
-	// the column of an unnamed SQLite column constraint. It is empty for a change of the table
-	// itself and for an unnamed SQLite table constraint.
+	// Object is the column, constraint, index, statistics object, or trigger the change is
+	// about: a constraint's name, or the column of an unnamed SQLite column constraint. It is
+	// empty for a change of the table itself and for an unnamed SQLite table constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
 	// type, a default, an expression, or the definition of a constraint, an index, a view, a
@@ -309,7 +317,42 @@ func diffTable(ct, dt *Table) []Change {
 		}
 	}
 	out = append(out, diffIndexes(dt.Name, ct.Indexes, dt.Indexes)...)
+	out = append(out, diffStatistics(dt.Name, ct.Statistics, dt.Statistics)...)
 	return append(out, diffTriggers(dt.Name, ct.Triggers, dt.Triggers)...)
+}
+
+// diffStatistics lists the changes between the extended statistics objects of the table named
+// on.
+func diffStatistics(on string, current, desired []*Statistics) []Change {
+	find := func(ss []*Statistics, name string) *Statistics {
+		for _, s := range ss {
+			if s.Name == name {
+				return s
+			}
+		}
+		return nil
+	}
+	describe := func(s *Statistics) string {
+		if s.Target == "" {
+			return s.Def
+		}
+		return s.Def + " statistics " + s.Target
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropStatistics, Table: on, Object: c.Name, From: describe(c)})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddStatistics, Table: on, Object: d.Name, To: describe(d)})
+		case describe(c) != describe(d):
+			out = append(out, Change{Kind: ChangeStatistics, Table: on, Object: d.Name, From: describe(c), To: describe(d)})
+		}
+	}
+	return out
 }
 
 // diffIndexes lists the changes between the indexes of the table or materialized view named on.

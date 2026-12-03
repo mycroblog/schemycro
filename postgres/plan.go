@@ -13,8 +13,9 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  0. the triggers, then the views and the materialized views, that go, or that the plan drops to
-//     create again, are dropped (see objects), with the functions that read them;
+//  0. the triggers, the extended statistics objects (see statistics), then the views and the
+//     materialized views, that go, or that the plan drops to create again, are dropped (see
+//     objects), with the functions that read them;
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
@@ -33,7 +34,8 @@ import (
 //     stored generated columns and the checks that call a function whose body changed are
 //     computed and checked again;
 //  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
-//     one ALTER TABLE for its options and those of its columns, and its replica identity;
+//     one ALTER TABLE for its options and those of its columns, and its replica identity, and
+//     the extended statistics objects are created;
 //  9. the foreign keys are added, one ALTER TABLE per table;
 //  10. the views and the materialized views, and the functions step 6 left, are created or
 //     replaced, each after what it needs;
@@ -108,7 +110,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	dropViews, createViews := p.views()
 	dropTriggers, createTriggers := p.triggers()
-	stmts := slices.Concat(dropTriggers, dropViews)
+	dropStatistics, createStatistics := p.statistics()
+	stmts := slices.Concat(dropTriggers, dropStatistics, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	for _, t := range cur.Tables {
@@ -130,6 +133,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.options(stmts)...)
+	stmts = append(stmts, createStatistics...)
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
 	stmts = append(stmts, createTriggers...)

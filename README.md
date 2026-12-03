@@ -12,7 +12,8 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's exclusion constraints, table and column options, materialized views, functions and procedures.
+  PostgreSQL's exclusion constraints, extended statistics, table and column options, materialized views, functions
+  and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -82,7 +83,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   dropped. Triggers are dropped first and created last. A table's logging, storage parameters (its TOAST table's
   included) and replica identity, and its columns' storage, compression, statistics target and options, are set after
   the indexes; the replica identity again when the plan re-creates the index it uses, and a column's options again when
-  the plan adds it again or changes its type.
+  the plan adds it again or changes its type. An extended statistics object that changes, or that uses a column the
+  plan drops, adds again or retypes (which resets its statistics target), or a function it changes, is dropped first
+  and created after the options, with its target.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -97,7 +100,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
 
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
-a view (`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
+extended statistics (`AddStatistics`, `DropStatistics`, `ChangeStatistics`; PostgreSQL only), a view (`AddView`,
+`DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
 `ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a
 trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`), or a function
 or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
@@ -112,7 +116,7 @@ changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`).
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
   included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
   and range types), partitioned, foreign and inheriting tables, collations, operators,
-  operator classes and families, text search objects, conversions, extended statistics, row-level security and
+  operator classes and families, text search objects, conversions, row-level security and
   policies, rules, and non-default storage, compression, statistics targets and options of the columns of
   materialized views. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`.
   Extensions, and their functions and types, are neither read nor refused: create them before applying.

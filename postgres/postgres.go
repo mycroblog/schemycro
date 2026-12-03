@@ -296,6 +296,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectTriggers(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectStatistics(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -440,8 +443,7 @@ WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
 // and foreign tables, types of its own (enums, domains, and others), collations, operators,
-// operator classes and families, text search objects, conversions, extended statistics,
-// policies, rules other than a view's own; tables with row-level security or inheritance; and
+// operator classes and families, text search objects, conversions, policies, rules other than a view's own; tables with row-level security or inheritance; and
 // columns of materialized views with a storage, compression, statistics target or options other
 // than the default. Identity columns are found as the columns are read.
 func unsupported(ctx context.Context, q querier, name string) error {
@@ -509,11 +511,6 @@ SELECT kind, object FROM (
   FROM pg_conversion o JOIN pg_namespace n ON n.oid = o.connamespace
   WHERE n.nspname = $1 AND NOT EXISTS (
     SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_conversion'::regclass AND x.objid = o.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'statistics', o.stxname::text
-  FROM pg_statistic_ext o JOIN pg_namespace n ON n.oid = o.stxnamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_statistic_ext'::regclass AND x.objid = o.oid AND x.deptype = 'e')
   UNION ALL
   SELECT 'policy', c.relname || '.' || pol.polname
   FROM pg_policy pol JOIN pg_class c ON c.oid = pol.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace

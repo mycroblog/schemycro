@@ -64,6 +64,8 @@ type Table struct {
 	Constraints []*Constraint
 	Indexes     []*Index
 	Triggers    []*Trigger
+	// Statistics are the table's extended statistics objects, on PostgreSQL.
+	Statistics []*Statistics
 	// Options are the table's options joined by ", ": on SQLite, "strict" and "without rowid",
 	// lower case and sorted; on PostgreSQL, "unlogged", Parameters, and "replica identity" with
 	// ReplicaIdentity. Diff compares them.
@@ -230,6 +232,19 @@ type View struct {
 	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
 	// It is empty on PostgreSQL.
 	SQL string
+}
+
+// Statistics is a PostgreSQL extended statistics object (CREATE STATISTICS) on a table.
+type Statistics struct {
+	Name string
+	// Def is pg_get_statisticsobjdef with the schema qualification removed.
+	Def string
+	// Target is the statistics target when it is not the default, or empty.
+	Target string
+	// Uses lists the columns of its table it uses, and Functions the signatures of the schema's
+	// functions its expressions call. Diff ignores them, as Def determines them.
+	Uses      []string
+	Functions []string
 }
 
 // Trigger returns the trigger of the table named name, or nil.
