@@ -13,9 +13,10 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  0. the triggers, the policies (see decidePolicies), the extended statistics objects (see
-//     statistics), then the views and the materialized views, that go, or that the plan drops
-//     to create again, are dropped (see objects), with the functions that read them;
+//  0. the triggers, the rules (see decideRules), the policies (see decidePolicies), the
+//     extended statistics objects (see statistics), then the views and the materialized views,
+//     that go, or that the plan drops to create again, are dropped (see objects), with the
+//     functions that read them;
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
@@ -40,7 +41,8 @@ import (
 //  9. the foreign keys are added, one ALTER TABLE per table;
 //  10. the views and the materialized views, and the functions step 6 left, are created or
 //     replaced, each after what it needs;
-//  11. the triggers are created, then the policies are created or altered.
+//  11. the triggers are created, the rules created or replaced, and the policies created or
+//     altered.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
@@ -113,7 +115,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	dropTriggers, createTriggers := p.triggers()
 	dropStatistics, createStatistics := p.statistics()
 	dropPolicies, createPolicies := p.policies()
-	stmts := slices.Concat(dropTriggers, dropPolicies, dropStatistics, dropViews)
+	dropRules, createRules := p.rules()
+	stmts := slices.Concat(dropTriggers, dropRules, dropPolicies, dropStatistics, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	for _, t := range cur.Tables {
@@ -139,6 +142,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
 	stmts = append(stmts, createTriggers...)
+	stmts = append(stmts, createRules...)
 	stmts = append(stmts, createPolicies...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
@@ -159,6 +163,8 @@ type planner struct {
 	// gonePolicies are the policies the plan drops, by triggerKey, to create again if des has
 	// them.
 	gonePolicies map[string]bool
+	// goneRules are the rules the plan drops, by triggerKey, to create again if des has them.
+	goneRules map[string]bool
 	// lateFns are the functions created with the views rather than before the tables' actions,
 	// and earlyFns those dropped with the views rather than with the tables (see
 	// lateFunctions).
@@ -283,6 +289,7 @@ func (p *planner) objects() {
 	}
 	p.decideTriggers(droppedTable, blocked)
 	p.decidePolicies(droppedTable, reads)
+	p.decideRules(reads)
 }
 
 // tables decides the actions on each table that stays: those that remove what calls a function

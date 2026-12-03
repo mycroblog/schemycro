@@ -215,8 +215,6 @@ func TestUnsupported(t *testing.T) {
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
 		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
 		{"conversion", "conv", "CREATE CONVERSION conv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"},
-		{"rule", "t.r", "CREATE TABLE t (a integer); CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING"},
-		{"rule", "v.r", "CREATE TABLE t (a integer); CREATE VIEW v AS SELECT a FROM t; CREATE RULE r AS ON DELETE TO v DO INSTEAD NOTHING"},
 		{"table inheritance", "child", "CREATE TABLE parent (a integer); CREATE TABLE child (b integer) INHERITS (parent)"},
 		{"column storage", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STORAGE EXTERNAL"},
 		{"column compression", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET COMPRESSION pglz"},
@@ -545,6 +543,28 @@ func TestExtensionMembersAreLeftOut(t *testing.T) {
 	}
 	if len(s.Functions) != 0 {
 		t.Errorf("Inspect read %d functions of the extension", len(s.Functions))
+	}
+}
+
+func TestRulesAreReadApartFromTheirView(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (id integer, n integer);
+CREATE TABLE log (id integer, n integer);
+CREATE FUNCTION f(x integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT x';
+CREATE VIEW v AS SELECT id FROM t;
+CREATE RULE r AS ON INSERT TO v DO INSTEAD INSERT INTO log VALUES (f(NEW.id), 0)`)
+	s, err := postgres.New(name).Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	v := s.View("v")
+	if want := []schemycro.Use{{Relation: "t", Column: "id"}}; !slices.Equal(v.Uses, want) || len(v.Functions) != 0 {
+		t.Errorf("view v uses %v and calls %v, want %v and nothing", v.Uses, v.Functions, want)
+	}
+	if len(v.Rules) != 1 || !slices.Contains(v.Rules[0].Uses, schemycro.Use{Relation: "log", Column: "id"}) ||
+		!slices.Equal(v.Rules[0].Functions, []string{"f(integer)"}) {
+		t.Fatalf("the rules of v are %d, want r using log.id and calling f(integer)", len(v.Rules))
 	}
 }
 

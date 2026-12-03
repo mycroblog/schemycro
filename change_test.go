@@ -30,6 +30,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
 		schemycro.AddStatistics, schemycro.DropStatistics, schemycro.ChangeStatistics,
 		schemycro.ChangeRowSecurity, schemycro.AddPolicy, schemycro.DropPolicy, schemycro.ChangePolicy,
+		schemycro.AddRule, schemycro.DropRule, schemycro.ChangeRule,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {
