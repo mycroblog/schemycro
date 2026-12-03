@@ -305,6 +305,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectRules(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectCollations(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -456,7 +459,7 @@ func own(alias string) string {
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
-// and foreign tables, types of its own (enums, domains, and others), collations, operators,
+// and foreign tables, types of its own (enums, domains, and others), operators,
 // operator classes and families, text search objects, conversions; tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
 // columns are read.
@@ -480,11 +483,6 @@ SELECT kind, object FROM (
     AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngmultitypid = t.oid)
     AND NOT EXISTS (
       SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'collation', o.collname::text
-  FROM pg_collation o JOIN pg_namespace n ON n.oid = o.collnamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_collation'::regclass AND x.objid = o.oid AND x.deptype = 'e')
   UNION ALL
   SELECT 'operator', o.oprname::text
   FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace

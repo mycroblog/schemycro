@@ -34,8 +34,8 @@ import (
 
 // allKinds are the kinds of change. PostgreSQL produces all but that of SQLite's column
 // definitions; SQLite all but those of column options, exclusion constraints, extended
-// statistics, row-level security and policies, rules, materialized views, functions and the
-// enabled state of triggers.
+// statistics, row-level security and policies, rules, collations, materialized views,
+// functions and the enabled state of triggers.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -54,6 +54,7 @@ var allKinds = []schemycro.ChangeKind{
 	schemycro.AddStatistics, schemycro.DropStatistics, schemycro.ChangeStatistics,
 	schemycro.ChangeRowSecurity, schemycro.AddPolicy, schemycro.DropPolicy, schemycro.ChangePolicy,
 	schemycro.AddRule, schemycro.DropRule, schemycro.ChangeRule,
+	schemycro.AddCollation, schemycro.DropCollation, schemycro.ChangeCollation,
 	schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 	schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 }
@@ -66,6 +67,7 @@ var (
 		schemycro.AddStatistics, schemycro.DropStatistics, schemycro.ChangeStatistics,
 		schemycro.ChangeRowSecurity, schemycro.AddPolicy, schemycro.DropPolicy, schemycro.ChangePolicy,
 		schemycro.AddRule, schemycro.DropRule, schemycro.ChangeRule,
+		schemycro.AddCollation, schemycro.DropCollation, schemycro.ChangeCollation,
 		schemycro.ChangeTriggerEnabled,
 		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,

@@ -13,6 +13,16 @@ type Schema struct {
 	MaterializedViews []*MaterializedView
 	// Functions are PostgreSQL's functions and procedures. They are empty on SQLite.
 	Functions []*Function
+	// Collations are the collations PostgreSQL's schema creates. They are empty on SQLite.
+	Collations []*Collation
+}
+
+// Collation is a PostgreSQL collation created in the schema.
+type Collation struct {
+	Name string
+	// Def is the CREATE COLLATION statement that creates it, written from the catalog: its
+	// provider, locale, rules and whether it is deterministic.
+	Def string
 }
 
 // Table returns the table named name, or nil.

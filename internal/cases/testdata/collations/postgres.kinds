@@ -1,0 +1,4 @@
+add collation
+drop collation
+change collation
+add column
