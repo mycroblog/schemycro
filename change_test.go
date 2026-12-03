@@ -26,6 +26,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 		schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 		schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
+		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {
 		want := slices.Contains(destructive, k)
@@ -212,5 +213,52 @@ func TestUnsupportedError(t *testing.T) {
 	}
 	if got, want := u.Error(), "schemycro: view v is not supported"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestDiffTriggers(t *testing.T) {
+	tg := func(name, def string) *schemycro.Trigger { return &schemycro.Trigger{Name: name, Def: def} }
+	current := &schemycro.Schema{
+		Tables: []*schemycro.Table{
+			{Name: "t", Triggers: []*schemycro.Trigger{tg("gone", "G"), tg("changed", "C1"), tg("same", "S")}},
+			{Name: "dropped", Triggers: []*schemycro.Trigger{tg("x", "X")}},
+			{Name: "u"},
+		},
+		Views: []*schemycro.View{
+			{Name: "v", Def: "SELECT 1", Triggers: []*schemycro.Trigger{tg("instead", "I1")}},
+			{Name: "w", Def: "SELECT 1", Triggers: []*schemycro.Trigger{tg("gone", "G")}},
+		},
+	}
+	desired := &schemycro.Schema{
+		Tables: []*schemycro.Table{
+			{Name: "t", Triggers: []*schemycro.Trigger{tg("same", "S"), tg("changed", "C2"), tg("new", "N")}},
+			{Name: "added", Triggers: []*schemycro.Trigger{tg("y", "Y")}},
+			// A trigger of the same name on another table is another trigger.
+			{Name: "u", Triggers: []*schemycro.Trigger{tg("gone", "G")}},
+		},
+		Views: []*schemycro.View{
+			{Name: "v", Def: "SELECT 1", Triggers: []*schemycro.Trigger{tg("instead", "I2")}},
+			{Name: "w", Def: "SELECT 2"},
+			{Name: "new", Def: "SELECT 1", Triggers: []*schemycro.Trigger{tg("z", "Z")}},
+		},
+	}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{
+		{Kind: schemycro.AddTable, Table: "added"},
+		{Kind: schemycro.DropTable, Table: "dropped"},
+		{Kind: schemycro.AddView, Table: "new", To: "SELECT 1"},
+		{Kind: schemycro.ChangeTrigger, Table: "t", Object: "changed", From: "C1", To: "C2"},
+		{Kind: schemycro.DropTrigger, Table: "t", Object: "gone", From: "G"},
+		{Kind: schemycro.AddTrigger, Table: "t", Object: "new", To: "N"},
+		{Kind: schemycro.AddTrigger, Table: "u", Object: "gone", To: "G"},
+		{Kind: schemycro.ChangeTrigger, Table: "v", Object: "instead", From: "I1", To: "I2"},
+		{Kind: schemycro.ChangeView, Table: "w", From: "SELECT 1", To: "SELECT 2"},
+		{Kind: schemycro.DropTrigger, Table: "w", Object: "gone", From: "G"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+	if again := schemycro.Diff(desired, desired); len(again) != 0 {
+		t.Errorf("Diff of a schema with itself = %v", again)
 	}
 }

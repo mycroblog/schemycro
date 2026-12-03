@@ -44,12 +44,14 @@ func (s *Schema) Function(signature string) *Function {
 	return nil
 }
 
-// Table is a table with its columns, its constraints, and the indexes that back no constraint.
+// Table is a table with its columns, its constraints, the indexes that back no constraint, and
+// its triggers.
 type Table struct {
 	Name        string
 	Columns     []*Column
 	Constraints []*Constraint
 	Indexes     []*Index
+	Triggers    []*Trigger
 	// Options are SQLite's table options ("strict", "without rowid"), lower case, sorted, and
 	// joined by ", ". They are empty on PostgreSQL.
 	Options string
@@ -172,9 +174,10 @@ type Index struct {
 	Functions []string
 }
 
-// View is a view.
+// View is a view, with its triggers.
 type View struct {
-	Name string
+	Name     string
+	Triggers []*Trigger
 	// Def is the view's query as the dialect reads it back: pg_get_viewdef on PostgreSQL, the
 	// normalized stored statement on SQLite.
 	Def string
@@ -196,6 +199,32 @@ type View struct {
 	Restore []string
 	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
 	// It is empty on PostgreSQL.
+	SQL string
+}
+
+// Trigger returns the trigger of the table named name, or nil.
+func (t *Table) Trigger(name string) *Trigger { return trigger(t.Triggers, name) }
+
+// Trigger returns the trigger of the view named name, or nil.
+func (v *View) Trigger(name string) *Trigger { return trigger(v.Triggers, name) }
+
+func trigger(triggers []*Trigger, name string) *Trigger {
+	for _, tg := range triggers {
+		if tg.Name == name {
+			return tg
+		}
+	}
+	return nil
+}
+
+// Trigger is a trigger on a table or a view.
+type Trigger struct {
+	Name string
+	// Def is the trigger's definition as the dialect reads it back: pg_get_triggerdef with the
+	// schema qualification removed on PostgreSQL, the normalized stored statement on SQLite.
+	Def string
+	// SQL is SQLite's CREATE TRIGGER statement as stored in sqlite_schema, used to create the
+	// trigger. It is empty on PostgreSQL.
 	SQL string
 }
 
