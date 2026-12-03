@@ -94,56 +94,6 @@ func converge(t *testing.T, c *sql.Conn, to string, kinds ...schemycro.ChangeKin
 	return p
 }
 
-func TestTables(t *testing.T) {
-	c := open(t, `CREATE TABLE gone (id TEXT PRIMARY KEY); CREATE TABLE kept (id TEXT PRIMARY KEY); CREATE TABLE opts (id TEXT PRIMARY KEY)`)
-	converge(t, c, `
-		CREATE TABLE kept (id TEXT PRIMARY KEY);
-		CREATE TABLE opts (id TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
-		CREATE TABLE added (id TEXT PRIMARY KEY, kept_id TEXT NOT NULL REFERENCES kept (id)) STRICT;
-		CREATE INDEX added_kept_id ON added (kept_id)`,
-		schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions)
-}
-
-func TestColumns(t *testing.T) {
-	c := open(t, `
-		CREATE TABLE t (
-		  id TEXT PRIMARY KEY,
-		  gone TEXT,
-		  code TEXT,
-		  nullable TEXT,
-		  required TEXT NOT NULL,
-		  d INTEGER DEFAULT 1,
-		  name TEXT,
-		  g INTEGER AS (d + 1),
-		  conflict TEXT NOT NULL
-		);
-		CREATE TABLE a (id TEXT PRIMARY KEY);
-		CREATE TABLE r (id TEXT PRIMARY KEY)`)
-	converge(t, c, `
-		CREATE TABLE t (
-		  id TEXT PRIMARY KEY,
-		  code INTEGER,
-		  nullable TEXT NOT NULL,
-		  required TEXT,
-		  d INTEGER DEFAULT 2,
-		  name TEXT COLLATE NOCASE,
-		  g INTEGER GENERATED ALWAYS AS (d + 2) STORED,
-		  conflict TEXT NOT NULL ON CONFLICT REPLACE
-		);
-		CREATE TABLE a (
-		  id TEXT PRIMARY KEY,
-		  added TEXT,
-		  "Quoted" TEXT DEFAULT 'x' CHECK ("Quoted" <> ''),
-		  v INTEGER AS (length(id)) VIRTUAL,
-		  r_id TEXT REFERENCES r (id)
-		);
-		CREATE TABLE r (id TEXT PRIMARY KEY, required TEXT NOT NULL)`,
-		schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
-		schemycro.ChangeColumnType, schemycro.SetColumnNotNull, schemycro.DropColumnNotNull,
-		schemycro.ChangeColumnDefault, schemycro.ChangeColumnCollation, schemycro.ChangeColumnGenerated,
-		schemycro.ChangeColumn)
-}
-
 func TestAddColumnKeepsTheText(t *testing.T) {
 	c := open(t, `CREATE TABLE a (id TEXT PRIMARY KEY)`)
 	p := converge(t, c, `CREATE TABLE a (id TEXT PRIMARY KEY, added TEXT CHECK (added IN ('A', 'b')), n INTEGER NOT NULL DEFAULT 0)`, schemycro.AddColumn)
@@ -154,33 +104,6 @@ func TestAddColumnKeepsTheText(t *testing.T) {
 	if !slices.Equal(p.Statements, want) {
 		t.Errorf("statements = %q, want %q", p.Statements, want)
 	}
-}
-
-func TestConstraints(t *testing.T) {
-	c := open(t, `
-		CREATE TABLE p (id TEXT PRIMARY KEY, code TEXT UNIQUE, other TEXT);
-		CREATE TABLE q (
-		  id TEXT, a TEXT UNIQUE, b TEXT, c TEXT,
-		  n INTEGER CONSTRAINT q_n CHECK (n > 0), m INTEGER CHECK (m > 0),
-		  p_id TEXT CONSTRAINT q_p_id REFERENCES p (id), p_code TEXT REFERENCES p (code),
-		  CONSTRAINT q_pkey PRIMARY KEY (id), CONSTRAINT q_bc UNIQUE (b, c)
-		);
-		CREATE TABLE r (id TEXT PRIMARY KEY, x TEXT);
-		CREATE TABLE s (id TEXT)`)
-	converge(t, c, `
-		CREATE TABLE p (id TEXT PRIMARY KEY, code TEXT UNIQUE, other TEXT UNIQUE);
-		CREATE TABLE q (
-		  id TEXT NOT NULL, a TEXT, b TEXT, c TEXT,
-		  n INTEGER CONSTRAINT q_n CHECK (n > 1), m INTEGER, o INTEGER CHECK (o > 0),
-		  p_id TEXT CONSTRAINT q_p_id REFERENCES p (id) ON DELETE CASCADE, p_code TEXT, p_other TEXT REFERENCES p (other),
-		  CONSTRAINT q_pkey PRIMARY KEY (id, a), CONSTRAINT q_bc UNIQUE (c, b)
-		);
-		CREATE TABLE r (id TEXT, x TEXT);
-		CREATE TABLE s (id TEXT PRIMARY KEY)`,
-		schemycro.AddPrimaryKey, schemycro.DropPrimaryKey, schemycro.ChangePrimaryKey,
-		schemycro.AddUnique, schemycro.DropUnique, schemycro.ChangeUnique,
-		schemycro.AddCheck, schemycro.DropCheck, schemycro.ChangeCheck,
-		schemycro.AddForeignKey, schemycro.DropForeignKey, schemycro.ChangeForeignKey)
 }
 
 func TestIndexes(t *testing.T) {

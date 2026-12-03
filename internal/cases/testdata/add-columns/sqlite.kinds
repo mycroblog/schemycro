@@ -1,0 +1,4 @@
+add column
+add not null column without default
+add check
+add foreign key

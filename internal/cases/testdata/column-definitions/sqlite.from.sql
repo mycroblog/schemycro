@@ -1,0 +1,2 @@
+-- SPDX-License-Identifier: MIT
+CREATE TABLE t (id TEXT PRIMARY KEY, conflict TEXT NOT NULL, named TEXT CONSTRAINT nn NOT NULL);
