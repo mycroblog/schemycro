@@ -231,7 +231,7 @@ ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 		return nil, err
 	}
 
-	return s, scan(ctx, q, `
+	err = scan(ctx, q, `
 SELECT t.relname, i.relname, x.indisunique, pg_get_indexdef(x.indexrelid), quote_ident(n.nspname)
 FROM pg_index x
 JOIN pg_class i ON i.oid = x.indexrelid
@@ -251,6 +251,15 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 		tables[table].Indexes = append(tables[table].Indexes, ix)
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	// After the tables, views and indexes, as it records which of them call a function.
+	if err := inspectFunctions(ctx, q, s); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // inspectViews reads the views of the schema s.Name into s: their query, options and columns,

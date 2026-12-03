@@ -7,79 +7,23 @@ import (
 	"github.com/mycroblog/schemycro/internal/deporder"
 )
 
-// views returns the statements that drop views, which run before all others, and those that
-// create or replace views, which run after all others.
-//
-// A view the plan drops goes first: one that is dropped, one that changes in a way CREATE OR
-// REPLACE VIEW cannot make (a column of it goes or changes its name, type or collation), and,
-// as PostgreSQL refuses to change what a view reads, one that reads a table that is dropped, a
-// column that is dropped or whose type or collation changes, a generated column that is dropped
-// and added again, or a view that goes. They are dropped dependents first. The views of des that
-// are new or were dropped are then created, and those that change otherwise are replaced, each
-// after the views it reads; a view that was dropped and is created again gets back its owner,
-// privileges and comment (View.Restore).
+// views returns the statements that drop the views objects decided to drop, which run before
+// all others, dependents first, and those that create or replace views, which run after all
+// others, each after the views it reads. A view that was dropped and is created again gets back
+// its owner, privileges and comment (View.Restore).
 func (p *planner) views() (drop, create []string) {
-	blocked := map[string]map[string]bool{}
-	block := func(table, column string) {
-		if blocked[table] == nil {
-			blocked[table] = map[string]bool{}
-		}
-		blocked[table][column] = true
-	}
-	droppedTable := map[string]bool{}
-	gone := map[string]bool{}
-	replaced := map[string]bool{}
-	for _, c := range p.changes {
-		switch c.Kind {
-		case schemycro.DropTable:
-			droppedTable[c.Table] = true
-		case schemycro.DropColumn, schemycro.ChangeColumnType, schemycro.ChangeColumnCollation:
-			block(c.Table, c.Object)
-		case schemycro.DropView:
-			gone[c.Table] = true
-		case schemycro.ChangeView:
-			if replaceable(p.cur.View(c.Table), p.des.View(c.Table)) {
-				replaced[c.Table] = true
-			} else {
-				gone[c.Table] = true
-			}
-		}
-	}
-	for _, ct := range p.cur.Tables {
-		if dt := p.des.Table(ct.Name); dt != nil {
-			for column := range regenerated(ct, dt) {
-				block(ct.Name, column)
-			}
-		}
-	}
-	for more := true; more; {
-		more = false
-		for _, v := range p.cur.Views {
-			if gone[v.Name] {
-				continue
-			}
-			for _, u := range v.Uses {
-				if droppedTable[u.Relation] || gone[u.Relation] || u.Column != "" && blocked[u.Relation][u.Column] {
-					gone[v.Name], more = true, true
-					delete(replaced, v.Name)
-					break
-				}
-			}
-		}
-	}
-
-	dropOrder := deporder.Views(p.cur.Views, gone)
+	dropOrder := deporder.Views(p.cur.Views, p.goneViews)
 	for i := len(dropOrder) - 1; i >= 0; i-- {
 		drop = append(drop, "DROP VIEW "+quoteIdent(dropOrder[i].Name))
 	}
 	made := map[string]bool{}
 	for _, v := range p.des.Views {
-		if p.cur.View(v.Name) == nil || gone[v.Name] || replaced[v.Name] {
+		if p.cur.View(v.Name) == nil || p.goneViews[v.Name] || p.replacedViews[v.Name] {
 			made[v.Name] = true
 		}
 	}
 	for _, v := range deporder.Views(p.des.Views, made) {
-		if replaced[v.Name] {
+		if p.replacedViews[v.Name] {
 			create = append(create, createView("CREATE OR REPLACE VIEW ", v))
 			continue
 		}

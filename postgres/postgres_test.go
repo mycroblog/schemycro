@@ -208,6 +208,7 @@ func TestUnsupported(t *testing.T) {
 		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"exclusion constraint", "t.t_r_excl", "CREATE TABLE t (r int4range, EXCLUDE USING gist (r WITH &&))"},
+		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := t.Context()
@@ -318,5 +319,107 @@ CREATE VIEW v AS SELECT id, b AS body FROM t`)
 	}
 	if after := state(); after != before {
 		t.Errorf("after the plan: %s, want %s\nplan:\n%s", after, before, strings.Join(p.Statements, ";\n"))
+	}
+}
+
+func TestRecreatedFunctionKeepsPrivilegesAndComment(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE FUNCTION f(x integer) RETURNS integer LANGUAGE sql AS 'SELECT x';
+REVOKE EXECUTE ON FUNCTION f(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION f(integer) TO CURRENT_USER WITH GRANT OPTION;
+COMMENT ON FUNCTION f(integer) IS 'it''s f'`)
+	// The privileges are compared as a set: their order in proacl has no meaning.
+	state := func() string {
+		t.Helper()
+		var s string
+		err := c.QueryRowContext(ctx, `
+SELECT concat_ws(' | ', (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(proacl) a),
+  pg_get_userbyid(proowner), obj_description(oid, 'pg_proc'))
+FROM pg_proc WHERE proname = 'f' AND pronamespace = $1::regnamespace`, name).Scan(&s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	d := postgres.New(name)
+	// Changing the return type makes the plan drop the function and create it again.
+	des, err := d.Desired(ctx, c, `CREATE FUNCTION f(x integer) RETURNS bigint LANGUAGE sql AS 'SELECT x'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Statements, `DROP ROUTINE "f"(integer)`) {
+		t.Fatalf("the plan does not drop the function:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatal(err)
+	}
+	if after := state(); after != before {
+		t.Errorf("after the plan: %s, want %s\nplan:\n%s", after, before, strings.Join(p.Statements, ";\n"))
+	}
+}
+
+func TestFunctionBodyChangeComputesAgain(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	// t has a stored generated column that calls f; u, which the plan does not rebuild, has a
+	// check and an index that call it.
+	from := `CREATE FUNCTION f(x integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT x * 2';
+CREATE TABLE t (id text PRIMARY KEY, a integer NOT NULL, g integer GENERATED ALWAYS AS (f(a)) STORED);
+CREATE TABLE u (id text PRIMARY KEY, a integer NOT NULL, CONSTRAINT u_check CHECK (f(a) < 100));
+CREATE INDEX u_f ON u (f(a))`
+	name := schema(t, c, from+`;
+INSERT INTO t (id, a) VALUES ('x', 10);
+INSERT INTO u (id, a) VALUES ('x', 10)`)
+	d := postgres.New(name)
+	plan := func(ddl string) *schemycro.Plan {
+		t.Helper()
+		des, err := d.Desired(ctx, c, ddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur, err := d.Inspect(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.Plan(cur, des)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// A body the row violates: the check runs again and the plan fails.
+	p := plan(strings.Replace(from, "x * 2", "x * 20", 1))
+	if err := d.Apply(ctx, c, p); err == nil {
+		t.Fatalf("the plan applied a body the row violates:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+
+	p = plan(strings.Replace(from, "x * 2", "x * 3", 1))
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatal(err)
+	}
+	var g, found int
+	if err := c.QueryRowContext(ctx, `SELECT g FROM `+name+`.t`).Scan(&g); err != nil {
+		t.Fatal(err)
+	}
+	// The lookup goes through the index.
+	exec(t, c, "SET enable_seqscan = off")
+	defer exec(t, c, "RESET enable_seqscan")
+	err := c.QueryRowContext(ctx, `SELECT count(*) FROM `+name+`.u WHERE `+name+`.f(a) = 30`).Scan(&found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g != 30 || found != 1 {
+		t.Errorf("g = %d, index finds %d rows; want 30 and 1\nplan:\n%s", g, found, strings.Join(p.Statements, ";\n"))
 	}
 }

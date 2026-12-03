@@ -12,47 +12,59 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  0. the views that go, or that the plan drops to create again, are dropped (see views);
+//  0. the views that go, or that the plan drops to create again, are dropped (see objects);
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
-//  2. the indexes that change or go are dropped;
-//  3. the tables that go are dropped;
-//  4. each table that stays gets one ALTER TABLE with all its other actions: drop constraints,
-//     drop columns, change columns (a type change casts the values with USING), add columns,
-//     add constraints;
-//  5. the new tables are created, with their constraints other than foreign keys;
-//  6. the new and changed indexes are created;
-//  7. the foreign keys are added, one ALTER TABLE per table;
-//  8. the views are created or replaced.
+//  2. the indexes that change or go, and those that call a function that changes or goes, are
+//     dropped;
+//  3. what calls a function that the plan drops is removed: defaults, generated columns and
+//     checks, one ALTER TABLE per table;
+//  4. the tables and the functions that go, or that the plan drops to create again, are
+//     dropped, dependents first;
+//  5. each table that stays and calls no function that the plan creates or changes gets one
+//     ALTER TABLE with all its other actions: drop constraints, drop columns, change columns (a
+//     type change casts the values with USING), add columns, add constraints;
+//  6. the new tables are created, with their constraints other than foreign keys, and the
+//     functions are created or replaced, each after what it needs;
+//  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
+//     stored generated columns and the checks that call a function whose body changed are
+//     computed and checked again;
+//  8. the new and changed indexes are created, and those step 2 dropped;
+//  9. the foreign keys are added, one ALTER TABLE per table;
+//  10. the views are created or replaced.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
 	p := planner{cur: cur, des: des, changes: changes}
+	p.objects()
+	p.tables()
 	p.foreignKeys()
-	var (
-		dropIdx, dropTables, create, addIdx []string
-		alter                               = map[string][]string{}
-	)
+	var dropIdx, dropTables, addIdx []string
 	for _, dt := range des.Tables {
-		// The indexes that dropping a regenerated column drops are created again.
-		if ct := cur.Table(dt.Name); ct != nil && len(regenerated(ct, dt)) > 0 {
-			for _, i := range ct.Indexes {
-				if di := dt.Index(i.Name); di != nil && di.Def == i.Def && di.Unique == i.Unique {
-					dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
-					addIdx = append(addIdx, di.Def)
-				}
+		ct := cur.Table(dt.Name)
+		if ct == nil {
+			continue
+		}
+		for _, i := range ct.Indexes {
+			di := dt.Index(i.Name)
+			if di == nil || di.Def != i.Def || di.Unique != i.Unique {
+				continue // the diff drops or changes it
+			}
+			// An index that a table rebuild drops, or that calls a function that changes.
+			if p.rebuilt[dt.Name] || p.calls(i.Functions, p.goneFns) || p.calls(i.Functions, p.replacedFns) {
+				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
+				addIdx = append(addIdx, di.Def)
 			}
 		}
 	}
 	for _, c := range changes {
-		ct, dt := cur.Table(c.Table), des.Table(c.Table)
+		dt := des.Table(c.Table)
 		switch c.Kind {
 		case schemycro.DropTable:
-			dropTables = append(dropTables, "DROP TABLE "+quoteIdent(c.Table))
+			dropTables = append(dropTables, c.Table)
 		case schemycro.AddTable:
-			create = append(create, createTable(dt))
 			for _, i := range dt.Indexes {
 				addIdx = append(addIdx, i.Def)
 			}
@@ -63,25 +75,29 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			addIdx = append(addIdx, dt.Index(c.Object).Def)
 		case schemycro.AddIndex, schemycro.AddUniqueIndex:
 			addIdx = append(addIdx, dt.Index(c.Object).Def)
-		case schemycro.AddView, schemycro.DropView, schemycro.ChangeView:
-			// See views.
-		default:
-			if _, ok := alter[c.Table]; !ok {
-				alter[c.Table] = alterTable(ct, dt)
-			}
 		}
 	}
 	dropViews, createViews := p.views()
 	stmts := dropViews
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
-	stmts = append(stmts, dropTables...)
-	for _, t := range des.Tables {
-		if actions := alter[t.Name]; len(actions) > 0 {
-			stmts = append(stmts, alterStmt(t.Name, actions))
+	for _, t := range cur.Tables {
+		if a := p.pre[t.Name]; len(a) > 0 {
+			stmts = append(stmts, alterStmt(t.Name, a))
 		}
 	}
-	stmts = append(stmts, create...)
+	stmts = append(stmts, p.drops(dropTables)...)
+	for _, t := range des.Tables {
+		if a := p.alter[t.Name]; len(a) > 0 && !p.post[t.Name] {
+			stmts = append(stmts, alterStmt(t.Name, a))
+		}
+	}
+	stmts = append(stmts, p.creates()...)
+	for _, t := range des.Tables {
+		if a := p.alter[t.Name]; len(a) > 0 && p.post[t.Name] {
+			stmts = append(stmts, alterStmt(t.Name, a))
+		}
+	}
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
@@ -92,6 +108,312 @@ type planner struct {
 	cur, des      *schemycro.Schema
 	changes       []schemycro.Change
 	dropFK, addFK map[string][]string
+
+	// goneViews are the views the plan drops, to create again if des has them; replacedViews
+	// those it changes with CREATE OR REPLACE VIEW. goneFns and replacedFns are the same for
+	// functions, by signature.
+	goneViews, replacedViews map[string]bool
+	goneFns, replacedFns     map[string]bool
+
+	// pre holds the actions of step 3 by table, alter those of steps 5 and 7, and post the
+	// tables whose actions wait for step 7.
+	pre, alter map[string][]string
+	post       map[string]bool
+	// rebuilt holds the tables whose indexes and constraints the plan drops and creates again,
+	// as it drops and adds columns that they may use.
+	rebuilt map[string]bool
+}
+
+// calls reports whether one of the signatures is in set.
+func (p *planner) calls(signatures []string, set map[string]bool) bool {
+	return slices.ContainsFunc(signatures, func(s string) bool { return set[s] })
+}
+
+// made returns the signatures of the functions the plan creates or replaces.
+func (p *planner) made() map[string]bool {
+	made := map[string]bool{}
+	for _, f := range p.des.Functions {
+		if sig := f.Signature(); p.cur.Function(sig) == nil || p.goneFns[sig] || p.replacedFns[sig] {
+			made[sig] = true
+		}
+	}
+	return made
+}
+
+// objects decides which views and functions the plan drops (to create them again when des has
+// them) and which it replaces. A view or function that changes in a way CREATE OR REPLACE
+// cannot make is dropped. So is, as PostgreSQL refuses to change what it depends on, one that
+// reads a table that goes, a column that goes or changes its type or collation or is a
+// generated column dropped and added again, or a view that goes, or that calls a function that
+// goes.
+func (p *planner) objects() {
+	p.goneViews, p.replacedViews = map[string]bool{}, map[string]bool{}
+	p.goneFns, p.replacedFns = map[string]bool{}, map[string]bool{}
+	droppedTable := map[string]bool{}
+	blocked := map[string]map[string]bool{}
+	block := func(table, column string) {
+		if blocked[table] == nil {
+			blocked[table] = map[string]bool{}
+		}
+		blocked[table][column] = true
+	}
+	for _, c := range p.changes {
+		switch c.Kind {
+		case schemycro.DropTable:
+			droppedTable[c.Table] = true
+		case schemycro.DropColumn, schemycro.ChangeColumnType, schemycro.ChangeColumnCollation:
+			block(c.Table, c.Object)
+		case schemycro.DropView:
+			p.goneViews[c.Table] = true
+		case schemycro.ChangeView:
+			if replaceable(p.cur.View(c.Table), p.des.View(c.Table)) {
+				p.replacedViews[c.Table] = true
+			} else {
+				p.goneViews[c.Table] = true
+			}
+		case schemycro.DropFunction:
+			p.goneFns[c.Table] = true
+		case schemycro.ChangeFunction:
+			cf, df := p.cur.Function(c.Table), p.des.Function(c.Table)
+			if cf.Procedure == df.Procedure && cf.Returns == df.Returns && cf.Params == df.Params {
+				p.replacedFns[c.Table] = true
+			} else {
+				p.goneFns[c.Table] = true
+			}
+		}
+	}
+	for _, ct := range p.cur.Tables {
+		if dt := p.des.Table(ct.Name); dt != nil {
+			for column := range regenerated(ct, dt) {
+				block(ct.Name, column)
+			}
+		}
+	}
+	reads := func(uses []schemycro.Use) bool {
+		return slices.ContainsFunc(uses, func(u schemycro.Use) bool {
+			return droppedTable[u.Relation] || p.goneViews[u.Relation] || u.Column != "" && blocked[u.Relation][u.Column]
+		})
+	}
+	for more := true; more; {
+		more = false
+		// A generated column that calls a function that goes, or a stored one that calls a
+		// function whose body changes, is dropped and added again.
+		for _, ct := range p.cur.Tables {
+			for _, c := range ct.Columns {
+				if c.Generated != "" && !blocked[ct.Name][c.Name] &&
+					(p.calls(c.Functions, p.goneFns) || c.GeneratedStored && p.calls(c.Functions, p.replacedFns)) {
+					block(ct.Name, c.Name)
+					more = true
+				}
+			}
+		}
+		for _, v := range p.cur.Views {
+			if !p.goneViews[v.Name] && (reads(v.Uses) || p.calls(v.Functions, p.goneFns)) {
+				p.goneViews[v.Name], more = true, true
+				delete(p.replacedViews, v.Name)
+			}
+		}
+		for _, f := range p.cur.Functions {
+			sig := f.Signature()
+			if !p.goneFns[sig] && (reads(f.Uses) || p.calls(f.Functions, p.goneFns)) {
+				p.goneFns[sig], more = true, true
+				delete(p.replacedFns, sig)
+			}
+		}
+	}
+}
+
+// tables decides the actions on each table that stays: those that remove what calls a function
+// the plan drops (step 3), and the others (step 5 or 7).
+func (p *planner) tables() {
+	p.pre, p.alter = map[string][]string{}, map[string][]string{}
+	p.post, p.rebuilt = map[string]bool{}, map[string]bool{}
+	made := p.made()
+	for _, dt := range p.des.Tables {
+		ct := p.cur.Table(dt.Name)
+		if ct == nil {
+			continue
+		}
+		// after is ct as step 3 leaves it.
+		after := &schemycro.Table{Name: ct.Name}
+		var dropCons, dropCols []string
+		var dropped bool
+		for _, c := range ct.Columns {
+			dc := dt.Column(c.Name)
+			switch {
+			case c.Generated != "" && p.calls(c.Functions, p.goneFns):
+				if c.GeneratedStored && dc != nil && dc.Generated == "" {
+					// The column keeps its values and becomes an ordinary one.
+					dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP EXPRESSION")
+					k := *c
+					k.Generated, k.GeneratedStored = "", false
+					after.Columns = append(after.Columns, &k)
+					continue
+				}
+				dropCols = append(dropCols, "DROP COLUMN "+quoteIdent(c.Name))
+				dropped = true
+			case c.Default != "" && p.calls(c.Functions, p.goneFns):
+				dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP DEFAULT")
+				k := *c
+				k.Default = ""
+				after.Columns = append(after.Columns, &k)
+			default:
+				after.Columns = append(after.Columns, c)
+			}
+		}
+		for _, k := range ct.Constraints {
+			// Dropping a column drops the constraints that use it: all but the foreign keys go
+			// first, and come back with the column.
+			if k.Kind != schemycro.ForeignKey && (dropped || p.calls(k.Functions, p.goneFns)) {
+				dropCons = append(dropCons, "DROP CONSTRAINT "+quoteIdent(k.Name))
+				continue
+			}
+			after.Constraints = append(after.Constraints, k)
+		}
+		p.pre[dt.Name] = slices.Concat(dropCons, dropCols)
+
+		regen := regenerated(after, dt)
+		for _, c := range after.Columns {
+			if dc := dt.Column(c.Name); dc != nil && c.GeneratedStored && dc.Generated != "" && p.calls(c.Functions, p.replacedFns) {
+				regen[c.Name] = true
+			}
+		}
+		recheck := map[string]bool{}
+		for _, k := range after.Constraints {
+			if k.Kind != schemycro.ForeignKey && p.calls(k.Functions, p.replacedFns) {
+				recheck[k.Name] = true
+			}
+		}
+		p.alter[dt.Name] = alterTable(after, dt, regen, recheck)
+		p.rebuilt[dt.Name] = dropped || len(regen) > 0
+		// The actions wait for the functions when the table calls one the plan creates or
+		// replaces.
+		callsMade := slices.ContainsFunc(dt.Columns, func(c *schemycro.Column) bool { return p.calls(c.Functions, made) }) ||
+			slices.ContainsFunc(dt.Constraints, func(k *schemycro.Constraint) bool { return p.calls(k.Functions, made) })
+		p.post[dt.Name] = len(p.pre[dt.Name]) > 0 || callsMade
+	}
+}
+
+// drops returns the statements that drop the tables (by name) and the functions that go, each
+// before what it depends on.
+func (p *planner) drops(tables []string) []string {
+	type node struct {
+		table string
+		fn    *schemycro.Function
+	}
+	var nodes []node
+	for _, t := range tables {
+		nodes = append(nodes, node{table: t})
+	}
+	for _, f := range p.cur.Functions {
+		if p.goneFns[f.Signature()] {
+			nodes = append(nodes, node{fn: f})
+		}
+	}
+	// dependent reports whether a depends on b.
+	dependent := func(a, b node) bool {
+		switch {
+		case a.table != "" && b.fn != nil:
+			return tableCalls(p.cur.Table(a.table), b.fn.Signature(), true)
+		case a.fn != nil && b.table != "":
+			return slices.ContainsFunc(a.fn.Uses, func(u schemycro.Use) bool { return u.Relation == b.table })
+		case a.fn != nil && b.fn != nil:
+			return slices.Contains(a.fn.Functions, b.fn.Signature())
+		}
+		return false
+	}
+	var out []string
+	done := make([]bool, len(nodes))
+	var visit func(i int)
+	visit = func(i int) {
+		if done[i] {
+			return
+		}
+		done[i] = true
+		for j := range nodes {
+			if j != i && dependent(nodes[j], nodes[i]) {
+				visit(j)
+			}
+		}
+		if n := nodes[i]; n.table != "" {
+			out = append(out, "DROP TABLE "+quoteIdent(n.table))
+		} else {
+			out = append(out, "DROP ROUTINE "+quoteIdent(n.fn.Name)+"("+n.fn.Args+")")
+		}
+	}
+	for i := range nodes {
+		visit(i)
+	}
+	return out
+}
+
+// creates returns the statements that create the new tables and create or replace the
+// functions, each after the tables and functions of the plan it needs. A function created again
+// gets back its owner, privileges and comment.
+func (p *planner) creates() []string {
+	type node struct {
+		table *schemycro.Table
+		fn    *schemycro.Function
+	}
+	var nodes []node
+	for _, c := range p.changes {
+		if c.Kind == schemycro.AddTable {
+			nodes = append(nodes, node{table: p.des.Table(c.Table)})
+		}
+	}
+	made := p.made()
+	for _, f := range p.des.Functions {
+		if made[f.Signature()] {
+			nodes = append(nodes, node{fn: f})
+		}
+	}
+	// needs reports whether a needs b to exist.
+	needs := func(a, b node) bool {
+		switch {
+		case a.table != nil && b.fn != nil:
+			return tableCalls(a.table, b.fn.Signature(), false)
+		case a.fn != nil && b.table != nil:
+			return slices.ContainsFunc(a.fn.Uses, func(u schemycro.Use) bool { return u.Relation == b.table.Name })
+		case a.fn != nil && b.fn != nil:
+			return slices.Contains(a.fn.Functions, b.fn.Signature())
+		}
+		return false
+	}
+	var out []string
+	done := make([]bool, len(nodes))
+	var visit func(i int)
+	visit = func(i int) {
+		if done[i] {
+			return
+		}
+		done[i] = true
+		for j := range nodes {
+			if j != i && needs(nodes[i], nodes[j]) {
+				visit(j)
+			}
+		}
+		if n := nodes[i]; n.table != nil {
+			out = append(out, createTable(n.table))
+		} else {
+			out = append(out, n.fn.Def)
+			if sig := n.fn.Signature(); p.goneFns[sig] {
+				out = append(out, p.cur.Function(sig).Restore...)
+			}
+		}
+	}
+	for i := range nodes {
+		visit(i)
+	}
+	return out
+}
+
+// tableCalls reports whether a column or a constraint of t, or an index when indexes is true,
+// calls the function signature.
+func tableCalls(t *schemycro.Table, signature string, indexes bool) bool {
+	has := func(fs []string) bool { return slices.Contains(fs, signature) }
+	return slices.ContainsFunc(t.Columns, func(c *schemycro.Column) bool { return has(c.Functions) }) ||
+		slices.ContainsFunc(t.Constraints, func(k *schemycro.Constraint) bool { return has(k.Functions) }) ||
+		indexes && slices.ContainsFunc(t.Indexes, func(i *schemycro.Index) bool { return has(i.Functions) })
 }
 
 // foreignKeys decides which foreign keys are dropped before the other statements and which are
@@ -113,7 +435,7 @@ func (p *planner) foreignKeys() {
 		}
 	}
 	for _, ct := range p.cur.Tables {
-		if dt := p.des.Table(ct.Name); dt != nil && len(regenerated(ct, dt)) > 0 {
+		if p.rebuilt[ct.Name] {
 			keyed[ct.Name] = true
 		}
 	}
@@ -130,7 +452,7 @@ func (p *planner) foreignKeys() {
 			}
 			continue
 		}
-		regen := len(regenerated(ct, dt)) > 0
+		regen := p.rebuilt[ct.Name]
 		for _, k := range ct.Constraints {
 			if k.Kind != schemycro.ForeignKey {
 				continue
@@ -183,15 +505,16 @@ func addConstraint(k *schemycro.Constraint) string {
 }
 
 // alterTable returns the actions that bring the table ct to dt, other than those on foreign
-// keys and indexes.
-func alterTable(ct, dt *schemycro.Table) []string {
+// keys and indexes. regen holds the columns to drop and add again (see regenerated); when it is
+// not empty, all the constraints are dropped and added again, as are those named in recheck.
+func alterTable(ct, dt *schemycro.Table, regen, recheck map[string]bool) []string {
 	var drop, cols, add, addCons []string
-	regen := regenerated(ct, dt)
+	again := func(k *schemycro.Constraint) bool { return len(regen) > 0 || recheck[k.Name] }
 	for _, k := range ct.Constraints {
 		if k.Kind == schemycro.ForeignKey {
 			continue
 		}
-		if dk := dt.Constraint(k.Key()); dk == nil || dk.Kind != k.Kind || dk.Def != k.Def || len(regen) > 0 {
+		if dk := dt.Constraint(k.Key()); dk == nil || dk.Kind != k.Kind || dk.Def != k.Def || again(k) {
 			drop = append(drop, "DROP CONSTRAINT "+quoteIdent(k.Name))
 		}
 	}
@@ -229,7 +552,7 @@ func alterTable(ct, dt *schemycro.Table) []string {
 		if k.Kind == schemycro.ForeignKey {
 			continue
 		}
-		if ck := ct.Constraint(k.Key()); ck == nil || ck.Kind != k.Kind || ck.Def != k.Def || len(regen) > 0 {
+		if ck := ct.Constraint(k.Key()); ck == nil || ck.Kind != k.Kind || ck.Def != k.Def || again(ck) {
 			addCons = append(addCons, addConstraint(k))
 		}
 	}
