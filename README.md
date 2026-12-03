@@ -71,7 +71,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
 ### Change kinds
 
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
-nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, or an index.
+nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
+or a view (`AddView`, `DropView`, `ChangeView`; no dialect reads views yet).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), and adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`).

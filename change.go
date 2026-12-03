@@ -81,6 +81,13 @@ const (
 	// ChangeUniqueIndex changes an index into a unique one, which fails on rows that repeat its
 	// new key.
 	ChangeUniqueIndex ChangeKind = "change unique index"
+
+	// AddView adds a view.
+	AddView ChangeKind = "add view"
+	// DropView drops a view.
+	DropView ChangeKind = "drop view"
+	// ChangeView changes the query or the options of a view.
+	ChangeView ChangeKind = "change view"
 )
 
 var constraintKinds = map[ConstraintKind][3]ChangeKind{
@@ -92,14 +99,15 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 
 // Change is one difference between the current and the desired schema.
 type Change struct {
-	Kind  ChangeKind
+	Kind ChangeKind
+	// Table is the table, or the view, the change is about.
 	Table string
 	// Object is the column, constraint, or index the change is about: a constraint's name, or
 	// the column of an unnamed SQLite column constraint. It is empty for a change of the table
 	// itself and for an unnamed SQLite table constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
-	// type, a default, an expression, or the definition of a constraint or an index.
+	// type, a default, an expression, or the definition of a constraint, an index, or a view.
 	From string
 	To   string
 }
@@ -133,11 +141,25 @@ func SortChanges(changes []Change) {
 	})
 }
 
-// Diff lists the changes that turn current into desired, sorted by SortChanges. Tables and
-// columns are matched by name, indexes by name, and constraints by Constraint.Key. A table that
-// is added or dropped is one change, without its columns, constraints, or indexes.
+// Diff lists the changes that turn current into desired, sorted by SortChanges. Tables, views
+// and columns are matched by name, indexes by name, and constraints by Constraint.Key. A table
+// that is added or dropped is one change, without its columns, constraints, or indexes. A view
+// changes when its query or its options do.
 func Diff(current, desired *Schema) []Change {
 	var out []Change
+	for _, cv := range current.Views {
+		if desired.View(cv.Name) == nil {
+			out = append(out, Change{Kind: DropView, Table: cv.Name, From: viewDef(cv)})
+		}
+	}
+	for _, dv := range desired.Views {
+		switch cv := current.View(dv.Name); {
+		case cv == nil:
+			out = append(out, Change{Kind: AddView, Table: dv.Name, To: viewDef(dv)})
+		case viewDef(cv) != viewDef(dv):
+			out = append(out, Change{Kind: ChangeView, Table: dv.Name, From: viewDef(cv), To: viewDef(dv)})
+		}
+	}
 	for _, ct := range current.Tables {
 		if desired.Table(ct.Name) == nil {
 			out = append(out, Change{Kind: DropTable, Table: ct.Name})
@@ -252,4 +274,12 @@ func generated(c *Column) string {
 	default:
 		return c.Generated + " virtual"
 	}
+}
+
+// viewDef describes a view by its query and its options.
+func viewDef(v *View) string {
+	if v.Options == "" {
+		return v.Def
+	}
+	return v.Def + " with (" + v.Options + ")"
 }

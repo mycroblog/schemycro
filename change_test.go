@@ -25,6 +25,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddForeignKey, schemycro.DropForeignKey, schemycro.ChangeForeignKey,
 		schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 		schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
+		schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
 	} {
 		want := slices.Contains(destructive, k)
 		if got := (schemycro.Change{Kind: k, Table: "t"}).Destructive(); got != want {
@@ -133,6 +134,43 @@ func TestDiffUnnamedConstraints(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestDiffViews(t *testing.T) {
+	uses := []schemycro.Use{{Relation: "t"}, {Relation: "t", Column: "a"}}
+	current := &schemycro.Schema{
+		Tables: []*schemycro.Table{{Name: "t"}},
+		Views: []*schemycro.View{
+			{Name: "gone", Def: "SELECT 1"},
+			{Name: "query", Def: "SELECT t.a FROM t", Uses: uses},
+			{Name: "options", Def: "SELECT t.a FROM t", Uses: uses},
+			{Name: "same", Def: "SELECT t.a FROM t", Options: "security_barrier=true", Uses: uses},
+			{Name: "uses", Def: "SELECT t.a FROM t", Uses: uses},
+		},
+	}
+	desired := &schemycro.Schema{
+		Tables: []*schemycro.Table{{Name: "t"}},
+		Views: []*schemycro.View{
+			{Name: "new", Def: "SELECT 2"},
+			{Name: "query", Def: "SELECT t.a, t.b FROM t", Uses: uses},
+			{Name: "options", Def: "SELECT t.a FROM t", Options: "check_option=local", Uses: uses},
+			{Name: "same", Def: "SELECT t.a FROM t", Options: "security_barrier=true", Uses: uses},
+			{Name: "uses", Def: "SELECT t.a FROM t", Uses: []schemycro.Use{{Relation: "t"}}},
+		},
+	}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{
+		{Kind: schemycro.DropView, Table: "gone", From: "SELECT 1"},
+		{Kind: schemycro.AddView, Table: "new", To: "SELECT 2"},
+		{Kind: schemycro.ChangeView, Table: "options", From: "SELECT t.a FROM t", To: "SELECT t.a FROM t with (check_option=local)"},
+		{Kind: schemycro.ChangeView, Table: "query", From: "SELECT t.a FROM t", To: "SELECT t.a, t.b FROM t"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+	if again := schemycro.Diff(desired, desired); len(again) != 0 {
+		t.Errorf("Diff of a schema with itself = %v", again)
 	}
 }
 
