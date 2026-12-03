@@ -67,7 +67,8 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// What calls a function, or uses an operator or an operator class, of the schema: a default
+	// What calls a function, or uses an operator, an operator class or a text search object, of
+	// the schema: a default
 	// or generation expression, a constraint, an index, a statistics object, a policy, a rule, a
 	// view, or a function.
 	err = scan(ctx, q, `
@@ -81,7 +82,13 @@ WITH f AS (
   UNION ALL
   SELECT 'pg_opclass'::regclass, c.oid, 'operator class ' || c.opcname || ' USING ' || a.amname || '()'
   FROM pg_opclass c JOIN pg_am a ON a.oid = c.opcmethod JOIN pg_namespace n ON n.oid = c.opcnamespace
-  WHERE n.nspname = $1),
+  WHERE n.nspname = $1
+  UNION ALL
+  SELECT 'pg_ts_config'::regclass, c.oid, 'text search configuration ' || c.cfgname || '()'
+  FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace WHERE n.nspname = $1
+  UNION ALL
+  SELECT 'pg_ts_dict'::regclass, d.oid, 'text search dictionary ' || d.dictname || '()'
+  FROM pg_ts_dict d JOIN pg_namespace n ON n.oid = d.dictnamespace WHERE n.nspname = $1),
 d AS (
   SELECT DISTINCT d.classid, d.objid, f.signature FROM pg_depend d
   JOIN f ON f.oid = d.refobjid AND f.classid = d.refclassid

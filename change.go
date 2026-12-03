@@ -153,6 +153,22 @@ const (
 	// DropOperatorFamily drops an operator family.
 	DropOperatorFamily ChangeKind = "drop operator family"
 
+	// AddTextSearchDictionary adds a text search dictionary.
+	AddTextSearchDictionary ChangeKind = "add text search dictionary"
+	// DropTextSearchDictionary drops a text search dictionary.
+	DropTextSearchDictionary ChangeKind = "drop text search dictionary"
+	// ChangeTextSearchDictionary changes a text search dictionary, which changes what the
+	// configurations that use it make of a text: the indexes and the stored generated columns
+	// that use them are built again.
+	ChangeTextSearchDictionary ChangeKind = "change text search dictionary"
+	// AddTextSearchConfiguration adds a text search configuration.
+	AddTextSearchConfiguration ChangeKind = "add text search configuration"
+	// DropTextSearchConfiguration drops a text search configuration.
+	DropTextSearchConfiguration ChangeKind = "drop text search configuration"
+	// ChangeTextSearchConfiguration changes a text search configuration: the indexes and the
+	// stored generated columns that use it are built again.
+	ChangeTextSearchConfiguration ChangeKind = "change text search configuration"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -189,8 +205,9 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
-	// signature of the function (see Function.Signature), the name of the collation, or that of
-	// the operator, class or family (see diffOperators).
+	// signature of the function (see Function.Signature), the name of the collation, of the
+	// text search dictionary or configuration, or that of the operator, class or family (see
+	// diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
 	// change is about: a constraint's name, or the column of an unnamed SQLite column
@@ -242,6 +259,7 @@ func SortChanges(changes []Change) {
 func Diff(current, desired *Schema) []Change {
 	out := diffCollations(current.Collations, desired.Collations)
 	out = append(out, diffOperators(current, desired)...)
+	out = append(out, diffTextSearch(current, desired)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -535,6 +553,55 @@ func diffOperators(current, desired *Schema) []Change {
 	out := diff([3]ChangeKind{AddOperatorFamily, DropOperatorFamily, ""}, families(current), families(desired))
 	out = append(out, diff([3]ChangeKind{AddOperator, DropOperator, ChangeOperator}, operators(current), operators(desired))...)
 	return append(out, diff([3]ChangeKind{AddOperatorClass, DropOperatorClass, ChangeOperatorClass}, classes(current), classes(desired))...)
+}
+
+// diffTextSearch lists the changes between the text search dictionaries and configurations of
+// the schemas. A change's Table is the dictionary's or configuration's name.
+func diffTextSearch(current, desired *Schema) []Change {
+	type named struct{ name, def string }
+	diff := func(kinds [3]ChangeKind, current, desired []named) []Change {
+		var out []Change
+		find := func(ns []named, name string) *named {
+			for i := range ns {
+				if ns[i].name == name {
+					return &ns[i]
+				}
+			}
+			return nil
+		}
+		for _, c := range current {
+			if find(desired, c.name) == nil {
+				out = append(out, Change{Kind: kinds[1], Table: c.name, From: c.def})
+			}
+		}
+		for _, d := range desired {
+			switch c := find(current, d.name); {
+			case c == nil:
+				out = append(out, Change{Kind: kinds[0], Table: d.name, To: d.def})
+			case c.def != d.def:
+				out = append(out, Change{Kind: kinds[2], Table: d.name, From: c.def, To: d.def})
+			}
+		}
+		return out
+	}
+	dictionaries := func(s *Schema) []named {
+		var out []named
+		for _, d := range s.TextSearchDictionaries {
+			out = append(out, named{d.Name, d.Def})
+		}
+		return out
+	}
+	configurations := func(s *Schema) []named {
+		var out []named
+		for _, c := range s.TextSearchConfigurations {
+			out = append(out, named{c.Name, strings.Join(append([]string{c.Def}, c.Mappings...), ";\n")})
+		}
+		return out
+	}
+	out := diff([3]ChangeKind{AddTextSearchDictionary, DropTextSearchDictionary, ChangeTextSearchDictionary},
+		dictionaries(current), dictionaries(desired))
+	return append(out, diff([3]ChangeKind{AddTextSearchConfiguration, DropTextSearchConfiguration, ChangeTextSearchConfiguration},
+		configurations(current), configurations(desired))...)
 }
 
 // diffCollations lists the changes between the collations of the schema.

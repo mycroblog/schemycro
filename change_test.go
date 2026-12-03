@@ -35,6 +35,9 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddOperator, schemycro.DropOperator, schemycro.ChangeOperator,
 		schemycro.AddOperatorClass, schemycro.DropOperatorClass, schemycro.ChangeOperatorClass,
 		schemycro.AddOperatorFamily, schemycro.DropOperatorFamily,
+		schemycro.AddTextSearchDictionary, schemycro.DropTextSearchDictionary, schemycro.ChangeTextSearchDictionary,
+		schemycro.AddTextSearchConfiguration, schemycro.DropTextSearchConfiguration,
+		schemycro.ChangeTextSearchConfiguration,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {

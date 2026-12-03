@@ -134,11 +134,7 @@ func (p *planner) views() (drop, create []string) {
 // f, with what they get back when the plan dropped them.
 func (p *planner) createObject(v *schemycro.View, f *schemycro.Function) []string {
 	if f != nil {
-		out := []string{f.Def}
-		if sig := f.Signature(); p.goneFns[sig] {
-			out = append(out, p.cur.Function(sig).Restore...)
-		}
-		return out
+		return p.define(f)
 	}
 	if p.replacedViews[v.Name] {
 		return []string{createView("CREATE OR REPLACE VIEW ", v)}

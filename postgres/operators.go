@@ -146,28 +146,46 @@ func lines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
-// withOperators returns a copy of s whose functions include, for the planner, one function for
-// each operator, operator class and operator family of s, with its Signature, its definition,
-// and what it uses, and that CREATE OR REPLACE never changes, so that the plan creates each
-// after what it uses and before what uses it, drops it in the reverse order, and drops and
-// creates it again with what uses it when it changes. It adds the statements that drop them to
-// drop, by signature.
-func withOperators(s *schemycro.Schema, drop map[string]string) *schemycro.Schema {
+// standIns are what withStandIns adds for the planner, by signature: the statements that create
+// each, and the one that drops it.
+type standIns struct {
+	create map[string][]string
+	drop   map[string]string
+}
+
+// withStandIns returns a copy of s whose functions include, for the planner, one function for
+// each operator, operator class and family, and text search dictionary and configuration of s,
+// with its Signature and what it uses, so that the plan creates each after what it uses and
+// before what uses it, and drops it in the reverse order. Its Returns is what CREATE OR REPLACE
+// cannot change: all of an operator, class or family, which the plan drops and creates again
+// with what uses it when it changes; the template of a dictionary and the parser of a
+// configuration, which the plan otherwise changes in place (see alterTextSearch). It adds the
+// statements that create and drop them to in.
+func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	out := *s
 	out.Functions = slices.Clone(s.Functions)
-	add := func(sig, def, stmt string, fns []string) {
+	add := func(sig, fixed string, create []string, drop string, fns []string) {
 		name, args, _ := strings.Cut(strings.TrimSuffix(sig, ")"), "(")
-		out.Functions = append(out.Functions, &schemycro.Function{Name: name, Args: args, Def: def, Returns: def, Functions: fns})
-		drop[sig] = stmt
+		out.Functions = append(out.Functions, &schemycro.Function{
+			Name: name, Args: args, Def: strings.Join(create, ";\n"), Returns: fixed, Functions: fns,
+		})
+		in.create[sig], in.drop[sig] = create, drop
 	}
 	for _, f := range s.OperatorFamilies {
-		add(f.Signature(), f.Def, "DROP OPERATOR FAMILY "+quoteIdent(f.Name)+" USING "+f.Method, nil)
+		add(f.Signature(), f.Def, []string{f.Def}, "DROP OPERATOR FAMILY "+quoteIdent(f.Name)+" USING "+f.Method, nil)
 	}
 	for _, o := range s.Operators {
-		add(o.Signature(), o.Def, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.Functions)
+		add(o.Signature(), o.Def, []string{o.Def}, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.Functions)
 	}
 	for _, c := range s.OperatorClasses {
-		add(c.Signature(), c.Def, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.Functions)
+		add(c.Signature(), c.Def, []string{c.Def}, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.Functions)
+	}
+	for _, d := range s.TextSearchDictionaries {
+		add(d.Signature(), "template "+d.Template, []string{d.Def}, "DROP TEXT SEARCH DICTIONARY "+quoteIdent(d.Name), nil)
+	}
+	for _, c := range s.TextSearchConfigurations {
+		add(c.Signature(), "parser "+c.Parser, append([]string{c.Def}, c.Mappings...),
+			"DROP TEXT SEARCH CONFIGURATION "+quoteIdent(c.Name), c.Functions)
 	}
 	return &out
 }
