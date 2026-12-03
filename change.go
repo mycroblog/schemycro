@@ -25,8 +25,8 @@ const (
 
 	// AddColumn adds a column that is nullable, has a default, or is generated.
 	AddColumn ChangeKind = "add column"
-	// AddNotNullColumn adds a NOT NULL column without a default, which fails on a table with
-	// rows.
+	// AddNotNullColumn adds a NOT NULL column without a default, a generation or an identity,
+	// which fails on a table with rows.
 	AddNotNullColumn ChangeKind = "add not null column without default"
 	// DropColumn drops a column and its values.
 	DropColumn ChangeKind = "drop column"
@@ -43,6 +43,14 @@ const (
 	// ChangeColumnGenerated changes whether a column is generated, its expression, or whether
 	// it is stored.
 	ChangeColumnGenerated ChangeKind = "change generated column"
+	// AddIdentity makes a column an identity column; its sequence starts after the greatest of
+	// its values.
+	AddIdentity ChangeKind = "add identity"
+	// DropIdentity makes an identity column an ordinary one, keeping its values.
+	DropIdentity ChangeKind = "drop identity"
+	// ChangeIdentity changes whether an identity column is generated always or by default, or
+	// the options of its sequence, whose current value is kept.
+	ChangeIdentity ChangeKind = "change identity"
 	// ChangeColumn changes the clauses of a SQLite column definition that no other kind
 	// describes (Column.Def), such as a conflict clause.
 	ChangeColumn ChangeKind = "change column definition"
@@ -398,7 +406,7 @@ func diffTable(ct, dt *Table) []Change {
 	for _, dc := range dt.Columns {
 		cc := ct.Column(dc.Name)
 		if cc == nil {
-			if dc.NotNull && dc.Default == "" && dc.Generated == "" {
+			if dc.NotNull && dc.Default == "" && dc.Generated == "" && dc.Identity == "" {
 				add(AddNotNullColumn, dc.Name, "", "")
 			} else {
 				add(AddColumn, dc.Name, "", "")
@@ -423,6 +431,15 @@ func diffTable(ct, dt *Table) []Change {
 		}
 		if cc.Default != dc.Default {
 			add(ChangeColumnDefault, dc.Name, cc.Default, dc.Default)
+		}
+		switch from, to := identity(cc), identity(dc); {
+		case from == to:
+		case from == "":
+			add(AddIdentity, dc.Name, from, to)
+		case to == "":
+			add(DropIdentity, dc.Name, from, to)
+		default:
+			add(ChangeIdentity, dc.Name, from, to)
 		}
 		if cc.Def != dc.Def {
 			add(ChangeColumn, dc.Name, cc.Def, dc.Def)
@@ -905,6 +922,14 @@ func constraintObject(c *Constraint) string {
 		return c.Name
 	}
 	return c.Column
+}
+
+// identity describes the identity of a column with the options of its sequence, or is empty.
+func identity(c *Column) string {
+	if c.Identity == "" {
+		return ""
+	}
+	return "generated " + strings.ToLower(c.Identity) + " as identity (" + c.IdentityOptions + ")"
 }
 
 // columnOptions describes a column's storage, compression, statistics target and options.
