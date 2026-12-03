@@ -259,55 +259,19 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 	}
 
 	// The owner, quoted by PostgreSQL.
-	err = scan(ctx, q, `
-SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
-       quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-       quote_ident(pg_get_userbyid(p.proowner)), p.proacl IS NOT NULL
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = $1 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
-		var signature, routine, owner string
-		var acl bool
-		if err := rows.Scan(&signature, &routine, &owner, &acl); err != nil {
-			return err
-		}
-		f := s.Function(signature)
-		if f == nil {
-			return nil
-		}
-		f.Restore = append(f.Restore, "ALTER ROUTINE "+routine+" OWNER TO "+owner)
-		if acl {
-			// The function had privileges other than the default ones: they replace those.
-			f.Restore = append(f.Restore, "REVOKE ALL ON ROUTINE "+routine+" FROM PUBLIC, "+owner)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	// The privileges, as granted by the owner.
 	return scan(ctx, q, `
 SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
        quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-       CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(e.grantee)) END,
-       e.privilege_type, e.is_grantable
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace, aclexplode(p.proacl) e
-WHERE n.nspname = $1 ORDER BY 1, 3, 4`, s.Name, func(rows *sql.Rows) error {
-		var signature, routine, grantee, privilege string
-		var grantable bool
-		if err := rows.Scan(&signature, &routine, &grantee, &privilege, &grantable); err != nil {
+       quote_ident(pg_get_userbyid(p.proowner))
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
+		var signature, routine, owner string
+		if err := rows.Scan(&signature, &routine, &owner); err != nil {
 			return err
 		}
-		f := s.Function(signature)
-		if f == nil {
-			return nil
+		if f := s.Function(signature); f != nil {
+			f.Restore = append(f.Restore, "ALTER ROUTINE "+routine+" OWNER TO "+owner)
 		}
-		stmt := "GRANT " + privilege + " ON ROUTINE " + routine + " TO " + grantee
-		if grantable {
-			stmt += " WITH GRANT OPTION"
-		}
-		// After the owner and the revocation.
-		f.Restore = append(f.Restore, stmt)
 		return nil
 	})
 }

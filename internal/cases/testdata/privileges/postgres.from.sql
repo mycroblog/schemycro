@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT
+CREATE TABLE t (id integer PRIMARY KEY, a text, b text);
+GRANT SELECT ON t TO pg_monitor;
+GRANT SELECT (a) ON t TO pg_read_all_stats;
+CREATE TABLE u (id integer);
+GRANT ALL ON u TO pg_monitor WITH GRANT OPTION;
+CREATE TABLE w (id integer);
+CREATE TABLE x (id integer);
+GRANT SELECT ON x TO pg_monitor WITH GRANT OPTION;
+CREATE VIEW v AS SELECT id, a FROM t;
+GRANT SELECT ON v TO PUBLIC;
+CREATE MATERIALIZED VIEW m AS SELECT id FROM t;
+CREATE SEQUENCE s;
+CREATE FUNCTION f() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+CREATE FUNCTION f2(x integer) RETURNS integer LANGUAGE sql AS 'SELECT x';
+GRANT EXECUTE ON FUNCTION f2(integer) TO pg_monitor;
+CREATE DOMAIN d AS integer;
+CREATE DOMAIN d2 AS integer;
+GRANT USAGE ON DOMAIN d2 TO pg_monitor WITH GRANT OPTION;
+CREATE TYPE pt AS (x integer);
+CREATE TYPE span AS RANGE (SUBTYPE = integer);
+GRANT USAGE ON TYPE span TO pg_monitor;

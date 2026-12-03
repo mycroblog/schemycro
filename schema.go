@@ -56,6 +56,16 @@ type Sequence struct {
 	Def string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Signature identifies the sequence, such as "sequence orders_id_seq()".
@@ -82,6 +92,16 @@ type RangeType struct {
 	Functions []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Signature identifies the range type, such as "range floatrange()".
@@ -99,6 +119,16 @@ type CompositeType struct {
 	Functions []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Signature identifies the type, such as "type point3()".
@@ -121,6 +151,16 @@ type Domain struct {
 	Functions []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Signature identifies the domain, such as "domain email()".
@@ -298,6 +338,16 @@ type Table struct {
 	SQL string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Column returns the column named name, or nil.
@@ -374,6 +424,10 @@ type Column struct {
 	SQL string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges the owner of its table or view grants on the
+	// column, sorted, written as on the table (see Table.Privileges). A column has none by
+	// default.
+	Privileges []string
 }
 
 // ConstraintKind is the kind of a table constraint.
@@ -457,14 +511,24 @@ type View struct {
 	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the view
 	// calls. Diff ignores it.
 	Functions []string
-	// Restore lists, on PostgreSQL, the statements that give the view back its owner and its
-	// privileges after a plan drops and creates it again. Diff ignores it.
+	// Restore lists, on PostgreSQL, the statement that gives the view back its owner after a plan
+	// drops and creates it again. Diff ignores it.
 	Restore []string
 	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
 	// It is empty on PostgreSQL.
 	SQL string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Statistics is a PostgreSQL extended statistics object (CREATE STATISTICS) on a table.
@@ -610,11 +674,21 @@ type Function struct {
 	// Functions lists the signatures of the schema's other functions that a body in standard SQL
 	// calls. Diff ignores it.
 	Functions []string
-	// Restore lists the statements that give the function back its owner and its privileges
-	// after a plan drops and creates it again. Diff ignores it.
+	// Restore lists the statement that gives the function back its owner after a plan drops and
+	// creates it again. Diff ignores it.
 	Restore []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
 }
 
 // Signature is the name and the argument types of the function, such as "f(integer, text)".

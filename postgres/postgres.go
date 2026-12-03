@@ -341,6 +341,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectComments(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectPrivileges(ctx, q, s); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -427,46 +430,16 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 	}
 
 	// The owner, quoted by PostgreSQL.
-	err = scan(ctx, q, `
-SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner)), c.relacl IS NOT NULL
+	return scan(ctx, q, `
+SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner))
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
 		var name, owner string
-		var acl bool
-		if err := rows.Scan(&name, &owner, &acl); err != nil {
+		if err := rows.Scan(&name, &owner); err != nil {
 			return err
 		}
 		v := view(name)
-		quoted := quoteIdent(name)
-		v.Restore = append(v.Restore, "ALTER "+kinds[name]+" "+quoted+" OWNER TO "+owner)
-		if acl {
-			// The view had privileges other than its owner's default ones: they replace those.
-			v.Restore = append(v.Restore, "REVOKE ALL ON TABLE "+quoted+" FROM PUBLIC, "+owner)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	// The privileges, as granted by the owner.
-	return scan(ctx, q, `
-SELECT c.relname, CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(e.grantee)) END,
-       e.privilege_type, e.is_grantable
-FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) e
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
-		var name, grantee, privilege string
-		var grantable bool
-		if err := rows.Scan(&name, &grantee, &privilege, &grantable); err != nil {
-			return err
-		}
-		stmt := "GRANT " + privilege + " ON TABLE " + quoteIdent(name) + " TO " + grantee
-		if grantable {
-			stmt += " WITH GRANT OPTION"
-		}
-		v := view(name)
-		// After the owner and the revocation.
-		v.Restore = append(v.Restore, stmt)
+		v.Restore = append(v.Restore, "ALTER "+kinds[name]+" "+quoteIdent(name)+" OWNER TO "+owner)
 		return nil
 	})
 }

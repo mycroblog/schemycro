@@ -15,7 +15,8 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   PostgreSQL's sequences (`serial` included), identity columns, domains, composite and range types, collations,
   operators, operator classes and families, text search dictionaries and configurations, exclusion constraints, extended
   statistics, row-level security and policies, rules, table and column options, materialized views, functions,
-  aggregates and procedures, and the comments on all of these.
+  aggregates and procedures, the comments on all of these, and the privileges on tables, columns, views, sequences,
+  functions and types.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -117,7 +118,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   identity column changes in place (`ADD GENERATED`, `SET GENERATED` with its sequence's options, `DROP IDENTITY`),
   which keeps its sequence's current value; a column made an identity column has its sequence set after its greatest
   value (its least, when it counts down), unless the sequence starts beyond it. Comments (`COMMENT ON`) are set once
-  their objects exist, changed and removed, and set again on the objects the plan drops and creates again.
+  their objects exist, changed and removed, and set again on the objects the plan drops and creates again. Privileges
+  are granted and revoked (`GRANT`, `REVOKE`) once their objects exist, from those an object has, or from its default
+  ones when the plan creates it or creates it again; grants added by hand on the target are revoked.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -149,7 +152,9 @@ only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMa
 `ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger
 on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for
 `ENABLE`/`DISABLE`), a function, aggregate or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL
-only), or the comment of any of these (`ChangeComment`, with `Change.Object` naming the object; PostgreSQL only).
+only), the comment of any of these (`ChangeComment`, with `Change.Object` naming the object; PostgreSQL only), or
+the privileges on a table, a column, a view, a sequence, a function or a type (`ChangePrivileges`, with
+`Change.Object` naming the object; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or
@@ -174,9 +179,9 @@ attribute of a composite type (`ChangeTypeAttribute`) or the definition of a ran
   plan rolls back. Converting the rows first is the caller's job.
 - **Column order.** Columns are compared by name. A column added to an existing table goes last, whatever its place in
   the desired schema.
-- **Comments, ownership, and privileges** are not compared. A view created again keeps those of
-  the view itself, but not the comments and defaults of its columns. A PostgreSQL trigger created again keeps its
-  enabled state, but not its comment.
+- **Owners** are not compared, nor the privileges that roles other than an object's owner grant on it. An object the
+  plan creates is owned by the role that applies it, but a view or a function created again gets back its owner. A
+  view created again does not keep the defaults of its columns.
 - **A default, check, generated column, index or trigger that calls a function reading a view** that the plan drops
   and creates again: the plan drops and creates such functions with the views, so the change fails and rolls back.
 - **Views and functions of other schemas** that use the managed tables or functions are not dropped around a change:

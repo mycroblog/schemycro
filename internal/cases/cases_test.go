@@ -36,8 +36,8 @@ import (
 // definitions; SQLite all but those of column options, exclusion constraints, extended
 // statistics, row-level security and policies, rules, collations, operators and their classes
 // and families, text search dictionaries and configurations, domains, composite types,
-// range types, sequences, identity columns, comments, materialized views, functions and the enabled
-// state of triggers.
+// range types, sequences, identity columns, comments, privileges, materialized views, functions
+// and the enabled state of triggers.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -71,7 +71,7 @@ var allKinds = []schemycro.ChangeKind{
 	schemycro.AddRange, schemycro.DropRange, schemycro.ChangeRange,
 	schemycro.AddSequence, schemycro.DropSequence, schemycro.ChangeSequence,
 	schemycro.AddIdentity, schemycro.DropIdentity, schemycro.ChangeIdentity,
-	schemycro.ChangeComment,
+	schemycro.ChangeComment, schemycro.ChangePrivileges,
 	schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 	schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 }
@@ -99,7 +99,7 @@ var (
 		schemycro.AddRange, schemycro.DropRange, schemycro.ChangeRange,
 		schemycro.AddSequence, schemycro.DropSequence, schemycro.ChangeSequence,
 		schemycro.AddIdentity, schemycro.DropIdentity, schemycro.ChangeIdentity,
-		schemycro.ChangeComment,
+		schemycro.ChangeComment, schemycro.ChangePrivileges,
 		schemycro.ChangeTriggerEnabled,
 		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,

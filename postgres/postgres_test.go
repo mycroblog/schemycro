@@ -304,6 +304,8 @@ FROM pg_class WHERE relname = 'v' AND relnamespace = $1::regnamespace`, name).Sc
 	// Renaming a column of the view makes the plan drop it and create it again.
 	des, err := d.Desired(ctx, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
 CREATE VIEW v AS SELECT id, b AS body FROM t;
+GRANT SELECT ON v TO PUBLIC;
+REVOKE TRUNCATE ON v FROM CURRENT_USER;
 COMMENT ON VIEW v IS 'it''s v'`)
 	if err != nil {
 		t.Fatal(err)
@@ -351,6 +353,8 @@ FROM pg_proc WHERE proname = 'f' AND pronamespace = $1::regnamespace`, name).Sca
 	d := postgres.New(name)
 	// Changing the return type makes the plan drop the function and create it again.
 	des, err := d.Desired(ctx, c, `CREATE FUNCTION f(x integer) RETURNS bigint LANGUAGE sql AS 'SELECT x';
+REVOKE EXECUTE ON FUNCTION f(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION f(integer) TO CURRENT_USER WITH GRANT OPTION;
 COMMENT ON FUNCTION f(integer) IS 'it''s f'`)
 	if err != nil {
 		t.Fatal(err)
@@ -507,6 +511,8 @@ FROM pg_class WHERE relname = 'm' AND relnamespace = $1::regnamespace`, name).Sc
 	d := postgres.New(name)
 	des, err := d.Desired(ctx, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
 CREATE MATERIALIZED VIEW m AS SELECT id, b AS body FROM t;
+GRANT SELECT ON m TO PUBLIC;
+REVOKE TRUNCATE ON m FROM CURRENT_USER;
 COMMENT ON MATERIALIZED VIEW m IS 'it''s m'`)
 	if err != nil {
 		t.Fatal(err)
