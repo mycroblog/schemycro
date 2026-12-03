@@ -10,8 +10,10 @@ import (
 	"github.com/mycroblog/schemycro"
 )
 
-// Plan implements schemycro.Dialect. The statements run in this order, so that each one is
-// valid when it runs:
+// Plan implements schemycro.Dialect. First, each collation that changes is renamed, and the new
+// and changed collations are created (see collations); the rest of the plan is made from the
+// current schema as it is once they are renamed (see renameCollations). Then the statements run
+// in this order, so that each one is valid when it runs:
 //
 //  0. the triggers, the rules (see decideRules), the policies (see decidePolicies), the
 //     extended statistics objects (see statistics), then the views and the materialized views,
@@ -42,13 +44,18 @@ import (
 //  10. the views and the materialized views, and the functions step 6 left, are created or
 //     replaced, each after what it needs;
 //  11. the triggers are created, the rules created or replaced, and the policies created or
-//     altered.
+//     altered;
+//  12. the collations that go, and those renamed, are dropped.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
-	p := planner{cur: cur, des: des, changes: changes}
+	cur, renamed, err := renameCollations(cur, changes)
+	if err != nil {
+		return nil, err
+	}
+	p := planner{cur: cur, des: des, changes: schemycro.Diff(cur, des)}
 	p.objects()
 	p.lateFunctions()
 	p.tables()
@@ -85,7 +92,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			}
 		}
 	}
-	for _, c := range changes {
+	for _, c := range p.changes {
 		dt := des.Table(c.Table)
 		if dt == nil {
 			if p.goneViews[c.Table] {
@@ -116,7 +123,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	dropStatistics, createStatistics := p.statistics()
 	dropPolicies, createPolicies := p.policies()
 	dropRules, createRules := p.rules()
-	stmts := slices.Concat(dropTriggers, dropRules, dropPolicies, dropStatistics, dropViews)
+	firstColls, lastColls := collations(changes, des, renamed)
+	stmts := slices.Concat(firstColls, dropTriggers, dropRules, dropPolicies, dropStatistics, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	for _, t := range cur.Tables {
@@ -144,6 +152,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, createTriggers...)
 	stmts = append(stmts, createRules...)
 	stmts = append(stmts, createPolicies...)
+	stmts = append(stmts, lastColls...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
 

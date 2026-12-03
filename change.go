@@ -126,6 +126,15 @@ const (
 	// ChangePolicy changes a row-level security policy.
 	ChangePolicy ChangeKind = "change policy"
 
+	// AddCollation adds a collation to the schema.
+	AddCollation ChangeKind = "add collation"
+	// DropCollation drops a collation.
+	DropCollation ChangeKind = "drop collation"
+	// ChangeCollation changes the definition of a collation, which changes the order and the
+	// equality of the values that use it: the indexes, constraints and views that use it are
+	// built again.
+	ChangeCollation ChangeKind = "change collation"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -161,12 +170,13 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 // Change is one difference between the current and the desired schema.
 type Change struct {
 	Kind ChangeKind
-	// Table is the table, the view or the materialized view the change is about, or the
-	// signature of the function (see Function.Signature).
+	// Table is the table, the view or the materialized view the change is about, the
+	// signature of the function (see Function.Signature), or the name of the collation.
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
-	// change is about: a constraint's name, or the column of an unnamed SQLite column constraint. It is
-	// empty for a change of the table itself and for an unnamed SQLite table constraint.
+	// change is about: a constraint's name, or the column of an unnamed SQLite column
+	// constraint. It is empty for a change of the table itself and for an unnamed SQLite table
+	// constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
 	// type, a default, an expression, or the definition of a constraint, an index, a view, a
@@ -211,7 +221,7 @@ func SortChanges(changes []Change) {
 // view or a materialized view. A view or a materialized view changes when its query or its
 // options do, and a function or a trigger when its definition does.
 func Diff(current, desired *Schema) []Change {
-	var out []Change
+	out := diffCollations(current.Collations, desired.Collations)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -450,6 +460,33 @@ func diffIndexes(on string, current, desired []*Index) []Change {
 }
 
 // diffTriggers lists the changes between the triggers of the table or view named on.
+// diffCollations lists the changes between the collations of the schema.
+func diffCollations(current, desired []*Collation) []Change {
+	find := func(cs []*Collation, name string) *Collation {
+		for _, c := range cs {
+			if c.Name == name {
+				return c
+			}
+		}
+		return nil
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropCollation, Table: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddCollation, Table: d.Name, To: d.Def})
+		case c.Def != d.Def:
+			out = append(out, Change{Kind: ChangeCollation, Table: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
+}
+
 // diffRules lists the changes between the rules of the table or view named on.
 func diffRules(on string, current, desired []*Rule) []Change {
 	var out []Change
