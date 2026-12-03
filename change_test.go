@@ -23,6 +23,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddUnique, schemycro.DropUnique, schemycro.ChangeUnique,
 		schemycro.AddCheck, schemycro.DropCheck, schemycro.ChangeCheck,
 		schemycro.AddForeignKey, schemycro.DropForeignKey, schemycro.ChangeForeignKey,
+		schemycro.AddExclusion, schemycro.DropExclusion, schemycro.ChangeExclusion,
 		schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 		schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 		schemycro.AddView, schemycro.DropView, schemycro.ChangeView,

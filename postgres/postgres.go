@@ -251,7 +251,7 @@ ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 		case "f":
 			k.Kind = schemycro.ForeignKey
 		default:
-			return &schemycro.UnsupportedError{Kind: "exclusion constraint", Name: table + "." + k.Name}
+			k.Kind = schemycro.Exclusion
 		}
 		tables[table].Constraints = append(tables[table].Constraints, k)
 		return nil
@@ -443,8 +443,7 @@ WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func
 // operator classes and families, text search objects, conversions, extended statistics,
 // policies, rules other than a view's own; tables with row-level security or inheritance; and
 // columns of materialized views with a storage, compression, statistics target or options other
-// than the default. Identity columns
-// and exclusion constraints are found as the columns and constraints are read.
+// than the default. Identity columns are found as the columns are read.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
 	err := scan(ctx, q, `
