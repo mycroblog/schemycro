@@ -336,3 +336,46 @@ func TestUnsupported(t *testing.T) {
 		})
 	}
 }
+
+func TestDropTablesThatReferenceEachOther(t *testing.T) {
+	converge(t,
+		`CREATE TABLE base (id text PRIMARY KEY, code text CONSTRAINT base_code_key UNIQUE);
+		 CREATE TABLE b_parent (id text PRIMARY KEY, a_child_id text);
+		 CREATE TABLE a_child (id text PRIMARY KEY, parent_id text REFERENCES b_parent (id), base_code text REFERENCES base (code));
+		 ALTER TABLE b_parent ADD CONSTRAINT b_parent_a_child_id_fkey FOREIGN KEY (a_child_id) REFERENCES a_child (id);
+		 INSERT INTO base VALUES ('a', 'x');
+		 INSERT INTO b_parent VALUES ('p', NULL);
+		 INSERT INTO a_child VALUES ('c', 'p', 'x');
+		 UPDATE b_parent SET a_child_id = 'c'`,
+		`CREATE TABLE base (id text PRIMARY KEY)`,
+		schemycro.DropTable, schemycro.DropUnique, schemycro.DropColumn)
+}
+
+func TestTypeChangeUnderGeneratedColumns(t *testing.T) {
+	p := converge(t,
+		`CREATE TABLE t (
+		   id text PRIMARY KEY,
+		   n text CONSTRAINT t_n_check CHECK (n <> ''),
+		   other text,
+		   stored integer GENERATED ALWAYS AS (length(n)) STORED,
+		   virtual integer GENERATED ALWAYS AS (length(n)) VIRTUAL,
+		   unrelated integer GENERATED ALWAYS AS (length(other)) STORED
+		 );
+		 CREATE INDEX t_stored ON t (stored);
+		 INSERT INTO t (id, n, other) VALUES ('a', 'abc', 'xy')`,
+		`CREATE TABLE t (
+		   id text PRIMARY KEY,
+		   n varchar(20) CONSTRAINT t_n_check CHECK (n <> ''),
+		   other text,
+		   stored integer GENERATED ALWAYS AS (length(n)) STORED,
+		   virtual integer GENERATED ALWAYS AS (length(n)) VIRTUAL,
+		   unrelated integer GENERATED ALWAYS AS (length(other)) STORED
+		 );
+		 CREATE INDEX t_stored ON t (stored)`,
+		schemycro.ChangeColumnType, schemycro.ChangeColumnGenerated)
+	for _, s := range p.Statements {
+		if strings.Contains(s, `DROP COLUMN "unrelated"`) {
+			t.Errorf("a generated column that does not read the changed column is dropped:\n%s", s)
+		}
+	}
+}
