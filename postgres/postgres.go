@@ -137,7 +137,7 @@ SELECT c.relname, c.relpersistence = 'u',
          ELSE '' END
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid
-WHERE n.nspname = $1 AND c.relkind = 'r' ORDER BY c.relname`, name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' ORDER BY c.relname`, name, func(rows *sql.Rows) error {
 		t := &schemycro.Table{}
 		var parameters string
 		if err := rows.Scan(&t.Name, &t.Unlogged, &parameters, &t.ReplicaIdentity); err != nil {
@@ -179,7 +179,7 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 LEFT JOIN pg_collation co ON co.oid = a.attcollation
-WHERE n.nspname = $1 AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`, name, func(rows *sql.Rows) error {
 		var table, generated, identity, parameters string
 		c := &schemycro.Column{}
@@ -213,7 +213,7 @@ JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
 JOIN pg_depend dp ON dp.classid = 'pg_attrdef'::regclass AND dp.objid = d.oid
   AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = d.adrelid AND dp.refobjsubid > 0
 JOIN pg_attribute r ON r.attrelid = d.adrelid AND r.attnum = dp.refobjsubid
-WHERE n.nspname = $1 AND c.relkind = 'r' AND a.attgenerated <> ''
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND a.attgenerated <> ''
 ORDER BY c.relname, a.attname, r.attname`, name, func(rows *sql.Rows) error {
 		var table, column, uses string
 		if err := rows.Scan(&table, &column, &uses); err != nil {
@@ -234,7 +234,7 @@ FROM pg_constraint con
 JOIN pg_class c ON c.oid = con.conrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_class r ON r.oid = con.confrelid
-WHERE n.nspname = $1 AND c.relkind = 'r' AND con.contype IN ('p', 'u', 'c', 'f', 'x')
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND con.contype IN ('p', 'u', 'c', 'f', 'x')
 ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 		var table, kind string
 		k := &schemycro.Constraint{}
@@ -270,7 +270,7 @@ FROM pg_index x
 JOIN pg_class i ON i.oid = x.indexrelid
 JOIN pg_class t ON t.oid = x.indrelid
 JOIN pg_namespace n ON n.oid = t.relnamespace
-WHERE n.nspname = $1 AND t.relkind IN ('r', 'm') AND NOT EXISTS (
+WHERE n.nspname = $1 AND `+own("t")+` AND t.relkind IN ('r', 'm') AND NOT EXISTS (
   SELECT 1 FROM pg_constraint con
   WHERE con.conindid = x.indexrelid AND con.conrelid = x.indrelid AND con.contype IN ('p', 'u', 'x'))
 ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
@@ -314,7 +314,7 @@ func inspectViews(ctx context.Context, q querier, s *schemycro.Schema) error {
 SELECT c.relname, c.relkind::text, pg_get_viewdef(c.oid),
        COALESCE((SELECT string_agg(o, ', ' ORDER BY o COLLATE "C") FROM unnest(c.reloptions) o), '')
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
 		v := &schemycro.View{}
 		var kind string
 		if err := rows.Scan(&v.Name, &kind, &v.Def, &v.Options); err != nil {
@@ -348,7 +348,7 @@ JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_collation co ON co.oid = a.attcollation
-WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`, s.Name, func(rows *sql.Rows) error {
 		var name string
 		c := &schemycro.Column{}
@@ -372,7 +372,7 @@ JOIN pg_namespace n ON n.oid = v.relnamespace
 JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid AND d.refclassid = 'pg_class'::regclass
 JOIN pg_class r ON r.oid = d.refobjid
 LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
-WHERE n.nspname = $1 AND v.relkind IN ('v', 'm') AND r.relnamespace = n.oid AND r.oid <> v.oid
+WHERE n.nspname = $1 AND `+own("v")+` AND v.relkind IN ('v', 'm') AND r.relnamespace = n.oid AND r.oid <> v.oid
 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		var name string
 		var u schemycro.Use
@@ -392,7 +392,7 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner)), c.relacl IS NOT NULL,
        COALESCE(quote_literal(obj_description(c.oid, 'pg_class')), '')
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
 		var name, owner, comment string
 		var acl bool
 		if err := rows.Scan(&name, &owner, &acl, &comment); err != nil {
@@ -419,7 +419,7 @@ WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, fu
 SELECT c.relname, CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(e.grantee)) END,
        e.privilege_type, e.is_grantable
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) e
-WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		var name, grantee, privilege string
 		var grantable bool
 		if err := rows.Scan(&name, &grantee, &privilege, &grantable); err != nil {
@@ -440,6 +440,13 @@ WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func
 	})
 }
 
+// own returns the SQL condition that the relation of pg_class aliased alias is not a member of
+// an extension: the extension creates it, so the dialect neither reads nor refuses it.
+func own(alias string) string {
+	return "NOT EXISTS (SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_class'::regclass AND x.objid = " +
+		alias + ".oid AND x.deptype = 'e')"
+}
+
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
 // and foreign tables, types of its own (enums, domains, and others), collations, operators,
@@ -454,7 +461,7 @@ SELECT kind, object FROM (
            WHEN 'p' THEN 'partitioned table' WHEN 'f' THEN 'foreign table' ELSE 'type' END AS kind,
          c.relname::text AS object
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1 AND c.relkind IN ('S', 'p', 'f', 'c')
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('S', 'p', 'f', 'c')
     -- The sequence of an identity column is reported as the identity column.
     AND NOT (c.relkind = 'S' AND EXISTS (
       SELECT 1 FROM pg_depend dp WHERE dp.classid = 'pg_class'::regclass AND dp.objid = c.oid AND dp.deptype = 'i'))
@@ -526,7 +533,7 @@ SELECT kind, object FROM (
     ('row-level security', c.relrowsecurity OR c.relforcerowsecurity),
     ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid))
   ) AS k(kind, found)
-  WHERE n.nspname = $1 AND c.relkind = 'r' AND k.found
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND k.found
   UNION ALL
   SELECT k.kind, c.relname || '.' || a.attname
   FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -537,7 +544,7 @@ SELECT kind, object FROM (
     ('column statistics target', a.attstattarget IS NOT NULL),
     ('column options', a.attoptions IS NOT NULL)
   ) AS k(kind, found)
-  WHERE n.nspname = $1 AND c.relkind = 'm' AND a.attnum > 0 AND NOT a.attisdropped AND k.found
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'm' AND a.attnum > 0 AND NOT a.attisdropped AND k.found
 ) o ORDER BY kind, object LIMIT 1`, name, func(rows *sql.Rows) error {
 		found = &schemycro.UnsupportedError{}
 		return rows.Scan(&found.Kind, &found.Name)
