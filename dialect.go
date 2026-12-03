@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+
+package schemycro
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// Plan is what brings a database from its current schema to the desired one.
+type Plan struct {
+	// Changes are the changes the plan makes, as Diff lists them.
+	Changes []Change
+	// Statements are the statements that make the changes, in the order they run.
+	Statements []string
+}
+
+// Dialect is what each database supplies. The packages sqlite and postgres implement it.
+type Dialect interface {
+	// Desired runs ddl on the scratch database dev and inspects the tables it creates. The
+	// dialect documents what dev must be and how it cleans up.
+	Desired(ctx context.Context, dev *sql.Conn, ddl string) (*Schema, error)
+	// Inspect reads the current schema of the database conn is connected to. It returns an
+	// *UnsupportedError for a schema object the library does not handle.
+	Inspect(ctx context.Context, conn *sql.Conn) (*Schema, error)
+	// Diff lists the changes that turn current into desired.
+	Diff(current, desired *Schema) []Change
+	// Plan returns the changes that turn current into desired and the statements that make
+	// them.
+	Plan(current, desired *Schema) (*Plan, error)
+	// Apply runs the statements of p on conn in one transaction, which it rolls back if any
+	// statement fails.
+	Apply(ctx context.Context, conn *sql.Conn, p *Plan) error
+}
+
+// UnsupportedError reports a schema object that the library does not handle, such as a view.
+type UnsupportedError struct {
+	// Kind is what the object is, such as "view" or "identity column".
+	Kind string
+	// Name is the object's name, qualified by its table where it belongs to one.
+	Name string
+}
+
+// Error describes the object.
+func (e *UnsupportedError) Error() string {
+	return fmt.Sprintf("schemycro: %s %s is not supported", e.Kind, e.Name)
+}

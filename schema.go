@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+
+package schemycro
+
+// Schema is the inspected state of the tables of one PostgreSQL schema or one SQLite database,
+// in the canonical form its dialect reads from the catalog.
+type Schema struct {
+	// Name is the PostgreSQL schema the tables belong to. It is empty on SQLite.
+	Name   string
+	Tables []*Table
+}
+
+// Table returns the table named name, or nil.
+func (s *Schema) Table(name string) *Table {
+	for _, t := range s.Tables {
+		if t.Name == name {
+			return t
+		}
+	}
+	return nil
+}
+
+// Table is a table with its columns, its constraints, and the indexes that back no constraint.
+type Table struct {
+	Name        string
+	Columns     []*Column
+	Constraints []*Constraint
+	Indexes     []*Index
+	// Options are SQLite's table options ("strict", "without rowid"), lower case, sorted, and
+	// joined by ", ". They are empty on PostgreSQL.
+	Options string
+	// SQL is SQLite's CREATE TABLE statement as stored in sqlite_schema. It is empty on
+	// PostgreSQL.
+	SQL string
+}
+
+// Column returns the column named name, or nil.
+func (t *Table) Column(name string) *Column {
+	for _, c := range t.Columns {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// Constraint returns the constraint whose key (see Constraint.Key) is key, or nil.
+func (t *Table) Constraint(key string) *Constraint {
+	for _, c := range t.Constraints {
+		if c.Key() == key {
+			return c
+		}
+	}
+	return nil
+}
+
+// Index returns the index named name, or nil.
+func (t *Table) Index(name string) *Index {
+	for _, i := range t.Indexes {
+		if i.Name == name {
+			return i
+		}
+	}
+	return nil
+}
+
+// Column is a column of a table.
+type Column struct {
+	Name string
+	// Type is the column's type: format_type on PostgreSQL, the declared type in lower case on
+	// SQLite.
+	Type    string
+	NotNull bool
+	// Default is the default expression, or empty for none.
+	Default string
+	// Collation is the column's collation when it is not the default of its type, or empty.
+	Collation string
+	// Generated is the expression of a generated column, or empty for an ordinary column.
+	Generated string
+	// GeneratedStored reports whether a generated column is stored rather than virtual.
+	GeneratedStored bool
+	// Def holds, on SQLite, the normalized clauses of the column definition that the other
+	// fields and the column's constraints do not represent, such as a conflict clause. It is
+	// empty on PostgreSQL.
+	Def string
+	// SQL is, on SQLite, the column definition as written, without the name, used to add the
+	// column. It is empty on PostgreSQL.
+	SQL string
+}
+
+// ConstraintKind is the kind of a table constraint.
+type ConstraintKind string
+
+// The kinds of constraint. A NOT NULL constraint is a property of its column (Column.NotNull).
+const (
+	PrimaryKey ConstraintKind = "primary key"
+	Unique     ConstraintKind = "unique"
+	Check      ConstraintKind = "check"
+	ForeignKey ConstraintKind = "foreign key"
+)
+
+// Constraint is a primary key, unique, check, or foreign-key constraint.
+type Constraint struct {
+	// Name is the constraint's name. On SQLite it is empty unless the definition names it.
+	Name string
+	Kind ConstraintKind
+	// Column is the column a SQLite column constraint is written on. It is empty for a table
+	// constraint, and always on PostgreSQL.
+	Column string
+	// Def is the definition: pg_get_constraintdef on PostgreSQL, the normalized text of the
+	// clause on SQLite.
+	Def string
+	// References is the table a foreign key references, or empty.
+	References string
+}
+
+// Key identifies the constraint within its table: its name, or, for an unnamed SQLite
+// constraint, its kind, column, and definition.
+func (c *Constraint) Key() string {
+	if c.Name != "" {
+		return "name " + c.Name
+	}
+	return string(c.Kind) + " " + c.Column + " " + c.Def
+}
+
+// Index is an index that backs no constraint.
+type Index struct {
+	Name   string
+	Unique bool
+	// Def is the canonical CREATE INDEX statement: pg_get_indexdef with the schema
+	// qualification removed on PostgreSQL, the normalized stored statement on SQLite.
+	Def string
+	// SQL is SQLite's CREATE INDEX statement as stored in sqlite_schema, used to create the
+	// index. It is empty on PostgreSQL.
+	SQL string
+}
