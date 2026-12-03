@@ -550,3 +550,38 @@ func TestExtensionMembersAreLeftOut(t *testing.T) {
 		t.Errorf("Inspect read %d functions of the extension", len(s.Functions))
 	}
 }
+
+func TestExtensionRelationsAreLeftOut(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE e (id integer PRIMARY KEY, a text);
+CREATE INDEX e_a ON e (a);
+CREATE SEQUENCE es;
+CREATE VIEW ev AS SELECT id FROM e;
+CREATE VIEW v AS SELECT a FROM e`)
+	exec(t, c, "CREATE EXTENSION seg SCHEMA "+name)
+	t.Cleanup(func() { _, _ = c.ExecContext(context.WithoutCancel(ctx), "DROP EXTENSION IF EXISTS seg") })
+	for _, member := range []string{"TABLE e", "SEQUENCE es", "VIEW ev"} {
+		exec(t, c, "ALTER EXTENSION seg ADD "+strings.Replace(member, " ", " "+name+".", 1))
+	}
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if len(cur.Tables) != 0 || len(cur.Views) != 1 || cur.Views[0].Name != "v" {
+		t.Fatalf("Inspect read %d tables and the views %v, want only v", len(cur.Tables), cur.Views)
+	}
+	// A plan that drops the view reading the extension's table leaves the table.
+	p, err := d.Plan(cur, &schemycro.Schema{Name: name})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply %q: %v", p.Statements, err)
+	}
+	var n int
+	if err := c.QueryRowContext(ctx, "SELECT count(*) FROM "+name+".e").Scan(&n); err != nil {
+		t.Errorf("the extension's table: %v", err)
+	}
+}

@@ -120,7 +120,8 @@ changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`).
   operator classes and families, text search objects, conversions, row-level security and
   policies, rules, and non-default storage, compression, statistics targets and options of the columns of
   materialized views. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`.
-  Extensions, and their functions and types, are neither read nor refused: create them before applying.
+  Extensions, and the tables, views, sequences, functions and types they own, are neither read nor refused: create
+  them before applying. A view that reads an extension's table is planned like one reading a table of another schema.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
 - **Data migrations.** A change that rows violate (a new `CHECK`, unique index, or `NOT NULL`) fails, and the whole
   plan rolls back. Converting the rows first is the caller's job.

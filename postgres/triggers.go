@@ -38,7 +38,7 @@ func inspectTriggers(ctx context.Context, q querier, s *schemycro.Schema) error 
 SELECT c.relname, tg.tgname, pg_get_triggerdef(tg.oid), quote_ident(n.nspname),
        CASE tg.tgenabled WHEN 'D' THEN 'disabled' WHEN 'R' THEN 'replica' WHEN 'A' THEN 'always' ELSE '' END
 FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relkind IN ('r', 'v') AND NOT tg.tgisinternal
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'v') AND NOT tg.tgisinternal
 ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		var on, qualifier string
 		tg := &schemycro.Trigger{}
@@ -65,7 +65,7 @@ JOIN pg_depend d ON d.classid = 'pg_trigger'::regclass AND d.objid = tg.oid AND 
 LEFT JOIN pg_attribute a ON d.refclassid = 'pg_class'::regclass AND a.attrelid = d.refobjid
   AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
 LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid AND p.pronamespace = n.oid
-WHERE n.nspname = $1 AND c.relkind IN ('r', 'v') AND NOT tg.tgisinternal
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'v') AND NOT tg.tgisinternal
 ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		var on, name, column, function string
 		if err := rows.Scan(&on, &name, &column, &function); err != nil {

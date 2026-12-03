@@ -29,7 +29,7 @@ func inspectStatistics(ctx context.Context, q querier, s *schemycro.Schema) erro
 SELECT c.relname, x.stxname, pg_get_statisticsobjdef(x.oid), COALESCE(x.stxstattarget::text, ''),
        quote_ident(n.nspname)
 FROM pg_statistic_ext x JOIN pg_class c ON c.oid = x.stxrelid JOIN pg_namespace n ON n.oid = x.stxnamespace
-WHERE n.nspname = $1 ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		var table, qualifier string
 		st := &schemycro.Statistics{}
 		if err := rows.Scan(&table, &st.Name, &st.Def, &st.Target, &qualifier); err != nil {
