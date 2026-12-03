@@ -311,6 +311,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectOperators(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectTextSearch(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -463,7 +466,8 @@ func own(alias string) string {
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
 // and foreign tables, types of its own (enums, domains, and others), the members of an operator
-// family that belong to none of its classes, text search objects, conversions; tables with inheritance; and columns of materialized views with a storage, compression,
+// family that belong to none of its classes, text search parsers and templates, conversions;
+// tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
 // columns are read.
 func unsupported(ctx context.Context, q querier, name string) error {
@@ -499,16 +503,6 @@ SELECT kind, object FROM (
       SELECT 1 FROM pg_amproc m WHERE m.amprocfamily = o.oid AND NOT EXISTS (
         SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_amproc'::regclass AND x.objid = m.oid
           AND x.refclassid = 'pg_opclass'::regclass)))
-  UNION ALL
-  SELECT 'text search configuration', o.cfgname::text
-  FROM pg_ts_config o JOIN pg_namespace n ON n.oid = o.cfgnamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_config'::regclass AND x.objid = o.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'text search dictionary', o.dictname::text
-  FROM pg_ts_dict o JOIN pg_namespace n ON n.oid = o.dictnamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_dict'::regclass AND x.objid = o.oid AND x.deptype = 'e')
   UNION ALL
   SELECT 'text search parser', o.prsname::text
   FROM pg_ts_parser o JOIN pg_namespace n ON n.oid = o.prsnamespace

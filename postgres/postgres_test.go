@@ -207,8 +207,6 @@ func TestUnsupported(t *testing.T) {
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
-		{"text search configuration", "cfg", "CREATE TEXT SEARCH CONFIGURATION cfg (COPY = english)"},
-		{"text search dictionary", "dict", "CREATE TEXT SEARCH DICTIONARY dict (TEMPLATE = simple)"},
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
 		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
 		{"conversion", "conv", "CREATE CONVERSION conv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"},
@@ -597,6 +595,48 @@ CREATE INDEX t_a ON t (a abs_ops)`
 	}
 	if err := d.Apply(ctx, c, p); err != nil {
 		t.Fatalf("Apply: %v", err)
+	}
+}
+
+func TestTextSearchChangesComputeAgain(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := func(stem string) string {
+		return `CREATE TEXT SEARCH DICTIONARY stem (` + stem + `);
+CREATE TEXT SEARCH CONFIGURATION docs (PARSER = default);
+ALTER TEXT SEARCH CONFIGURATION docs ADD MAPPING FOR asciiword WITH stem;
+CREATE TABLE t (body text, words tsvector GENERATED ALWAYS AS (to_tsvector('docs', body)) STORED);
+CREATE INDEX t_body ON t USING gin (to_tsvector('docs', body))`
+	}
+	name := schema(t, c, ddl("TEMPLATE = snowball, language = 'english', stopwords = 'english'"))
+	exec(t, c, "INSERT INTO "+name+".t (body) VALUES ('the dogs')")
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), ddl("TEMPLATE = snowball, language = 'english'"))
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	// The dictionary changes in place, which changes what docs makes of a text: the index is
+	// built again and the stored generated column computed again.
+	if !slices.Contains(p.Statements, `DROP INDEX "t_body"`) {
+		t.Errorf("the plan does not build t_body again:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var words string
+	if err := c.QueryRowContext(ctx, "SELECT words::text FROM "+name+".t").Scan(&words); err != nil {
+		t.Fatal(err)
+	}
+	if want := "'dog':2 'the':1"; words != want {
+		t.Errorf("t.words is %s, want %s", words, want)
 	}
 }
 

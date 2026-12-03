@@ -20,6 +20,43 @@ type Schema struct {
 	Operators        []*Operator
 	OperatorClasses  []*OperatorClass
 	OperatorFamilies []*OperatorFamily
+	// TextSearchDictionaries and TextSearchConfigurations are those PostgreSQL's schema
+	// creates. They are empty on SQLite. The Functions lists of what uses one hold its
+	// Signature.
+	TextSearchDictionaries   []*TextSearchDictionary
+	TextSearchConfigurations []*TextSearchConfiguration
+}
+
+// TextSearchDictionary is a PostgreSQL text search dictionary.
+type TextSearchDictionary struct {
+	Name string
+	// Template is its template, and Options its options as PostgreSQL stores them ("name =
+	// 'value'", joined by ", "), empty for none.
+	Template, Options string
+	// Def is the CREATE TEXT SEARCH DICTIONARY statement that creates it.
+	Def string
+}
+
+// Signature identifies the dictionary, such as "text search dictionary english_stem()".
+func (d *TextSearchDictionary) Signature() string { return "text search dictionary " + d.Name + "()" }
+
+// TextSearchConfiguration is a PostgreSQL text search configuration.
+type TextSearchConfiguration struct {
+	Name string
+	// Parser is its parser.
+	Parser string
+	// Def is the CREATE TEXT SEARCH CONFIGURATION statement that creates it, and Mappings the
+	// ALTER TEXT SEARCH CONFIGURATION ... ADD MAPPING statements that give it its mappings, one
+	// per token type in the parser's order.
+	Def      string
+	Mappings []string
+	// Functions lists the signatures of the schema's dictionaries it maps to. Diff ignores it.
+	Functions []string
+}
+
+// Signature identifies the configuration, such as "text search configuration english()".
+func (c *TextSearchConfiguration) Signature() string {
+	return "text search configuration " + c.Name + "()"
 }
 
 // Operator is a PostgreSQL operator. Its name and the types of its operands identify it.

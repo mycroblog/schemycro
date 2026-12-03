@@ -55,11 +55,14 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	drop := map[string]string{}
-	pc, pd := withOperators(cur, drop), withOperators(des, drop)
-	p := planner{cur: pc, des: pd, changes: schemycro.Diff(pc, pd), drop: drop, pseudo: map[string]*schemycro.Function{}}
+	in := standIns{create: map[string][]string{}, drop: map[string]string{}}
+	pc, pd := withStandIns(cur, in), withStandIns(des, in)
+	p := planner{
+		cur: pc, des: pd, changes: schemycro.Diff(pc, pd),
+		standIns: in, inPlace: alterTextSearch(cur, des), pseudo: map[string]*schemycro.Function{},
+	}
 	for _, f := range slices.Concat(pd.Functions, pc.Functions) {
-		if _, ok := drop[f.Signature()]; ok {
+		if _, ok := in.drop[f.Signature()]; ok {
 			p.pseudo[f.Signature()] = f
 		}
 	}
@@ -181,11 +184,12 @@ type planner struct {
 	gonePolicies map[string]bool
 	// goneRules are the rules the plan drops, by triggerKey, to create again if des has them.
 	goneRules map[string]bool
-	// pseudo are the functions withOperators adds for the operators, operator classes and
-	// families, by signature, those of cur over those of des, and drop the statements that drop
-	// them.
-	pseudo map[string]*schemycro.Function
-	drop   map[string]string
+	// pseudo are the functions withStandIns adds, by signature, those of cur over those of des;
+	// standIns the statements that create and drop them, and inPlace those that change them in
+	// place (see alterTextSearch).
+	pseudo   map[string]*schemycro.Function
+	standIns standIns
+	inPlace  map[string][]string
 	// lateFns are the functions created with the views rather than before the tables' actions,
 	// and earlyFns those dropped with the views rather than with the tables (see
 	// lateFunctions).
@@ -203,7 +207,7 @@ type planner struct {
 }
 
 // calls reports whether one of the signatures is in set, or stands for an operator, operator
-// class or family (see withOperators) that uses one in set.
+// class or family, or text search object (see withStandIns) that uses one in set.
 func (p *planner) calls(signatures []string, set map[string]bool) bool {
 	return slices.ContainsFunc(signatures, func(s string) bool {
 		return set[s] || p.pseudo[s] != nil && p.calls(p.pseudo[s].Functions, set)
@@ -494,10 +498,7 @@ func (p *planner) creates() []string {
 		if n := nodes[i]; n.table != nil {
 			out = append(out, createTable(n.table))
 		} else {
-			out = append(out, n.fn.Def)
-			if sig := n.fn.Signature(); p.goneFns[sig] {
-				out = append(out, p.cur.Function(sig).Restore...)
-			}
+			out = append(out, p.define(n.fn)...)
 		}
 	}
 	for i := range nodes {
@@ -768,13 +769,31 @@ func columnDef(c *schemycro.Column) string {
 	return b.String()
 }
 
-// dropRoutine returns the statement that drops the function or procedure f, or the operator,
-// operator class or family that f stands for (see withOperators).
+// dropRoutine returns the statement that drops the function or procedure f, or the object f
+// stands for (see withStandIns).
 func (p *planner) dropRoutine(f *schemycro.Function) string {
-	if stmt, ok := p.drop[f.Signature()]; ok {
+	if stmt, ok := p.standIns.drop[f.Signature()]; ok {
 		return stmt
 	}
 	return "DROP ROUTINE " + quoteIdent(f.Name) + "(" + f.Args + ")"
+}
+
+// define returns the statements that create or replace the function f of des, and give it back
+// what Restore holds if the plan drops it; or those that create the object f stands for (see
+// withStandIns), or change it in place.
+func (p *planner) define(f *schemycro.Function) []string {
+	sig := f.Signature()
+	if create, ok := p.standIns.create[sig]; ok {
+		if p.replacedFns[sig] {
+			return p.inPlace[sig]
+		}
+		return create
+	}
+	out := []string{f.Def}
+	if p.goneFns[sig] {
+		out = append(out, p.cur.Function(sig).Restore...)
+	}
+	return out
 }
 
 // options returns the statements that bring the options of each table of des, and of its

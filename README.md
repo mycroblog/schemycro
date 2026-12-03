@@ -12,8 +12,9 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's collations, operators, operator classes and families, exclusion constraints, extended statistics,
-  row-level security and policies, rules, table and column options, materialized views, functions and procedures.
+  PostgreSQL's collations, operators, operator classes and families, text search dictionaries and configurations,
+  exclusion constraints, extended statistics, row-level security and policies, rules, table and column options,
+  materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -97,7 +98,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   rolls back. Operators, operator classes and families are planned like functions: each is created after the
   functions and operators it uses and before what uses it, and dropped in the reverse order; one that changes, or that
   uses a function the plan drops, is dropped and created again with what uses it. An index whose operator class uses
-  a function whose body changes is built again.
+  a function whose body changes is built again. Text search dictionaries and configurations are planned the same way,
+  but one that keeps its template or parser is changed in place (`ALTER TEXT SEARCH DICTIONARY`, `... CONFIGURATION
+  ... DROP/ADD MAPPING`), and then the indexes and stored generated columns that use it are built and computed again.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -117,11 +120,13 @@ extended statistics (`AddStatistics`, `DropStatistics`, `ChangeStatistics`; Post
 rule (`AddRule`, `DropRule`, `ChangeRule`; PostgreSQL only), a collation (`AddCollation`, `DropCollation`,
 `ChangeCollation`; PostgreSQL only), an operator (`AddOperator`, `DropOperator`, `ChangeOperator`; PostgreSQL only),
 an operator class (`AddOperatorClass`, `DropOperatorClass`, `ChangeOperatorClass`; PostgreSQL only), an operator
-family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view
-(`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which computes its rows again; its indexes
-have the index kinds; PostgreSQL only), a trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`,
-and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a function or procedure (`AddFunction`,
-`DropFunction`, `ChangeFunction`; PostgreSQL only).
+family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a text search dictionary or configuration
+(`AddTextSearchDictionary`, `DropTextSearchDictionary`, `ChangeTextSearchDictionary`, `AddTextSearchConfiguration`,
+`DropTextSearchConfiguration`, `ChangeTextSearchConfiguration`; PostgreSQL only), a view (`AddView`, `DropView`,
+`ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which
+computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger on a table or a view
+(`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a
+function or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or
@@ -134,9 +139,9 @@ which builds again the unique indexes and the constraints that use it.
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
   included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
   and range types), partitioned, foreign and inheriting tables, members of an operator family outside its classes
-  (`ALTER OPERATOR FAMILY ... ADD`), text search objects, conversions, and non-default storage, compression, statistics targets and options of the
-  columns of materialized views. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an
-  `UnsupportedError`.
+  (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and templates, conversions, and non-default storage,
+  compression, statistics targets and options of the columns of materialized views. On SQLite: virtual tables.
+  `Inspect` and `Desired` refuse them with an `UnsupportedError`.
   Extensions, and the tables, views, sequences, functions and types they own, are neither read nor refused: create
   them before applying. A view that reads an extension's table is planned like one reading a table of another schema.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
