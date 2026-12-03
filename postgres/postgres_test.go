@@ -200,7 +200,6 @@ func TestFailingApplyChangesNothing(t *testing.T) {
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
-		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
 		{"range type canonical function", "r", "CREATE TYPE r; " +
 			"CREATE FUNCTION r_canonical(r) RETURNS r LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical'; " +
@@ -764,6 +763,62 @@ CREATE TABLE t (s span, ss span[], m span_multirange, CONSTRAINT t_s EXCLUDE USI
 	}
 	if want := `[1,5) {"[2,3)"} {[1,2),[4,6)}`; row != want {
 		t.Errorf("the row is %s, want %s", row, want)
+	}
+}
+
+func TestSequenceChanges(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	d := postgres.New(schema(t, c, ""))
+	const table = "CREATE TABLE t (a integer, b integer); "
+	cur, err := d.Desired(ctx, c, table+"CREATE SEQUENCE s")
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	for _, opts := range []string{
+		"AS integer", "INCREMENT BY 2", "MINVALUE 0", "MAXVALUE 100", "START WITH 3", "CACHE 4", "CYCLE",
+		"OWNED BY t.a",
+	} {
+		des, err := d.Desired(ctx, c, table+"CREATE SEQUENCE s "+opts)
+		if err != nil {
+			t.Fatalf("Desired: %v", err)
+		}
+		changes := schemycro.Diff(cur, des)
+		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeSequence {
+			t.Errorf("%s: Diff = %v, want a change of the sequence", opts, changes)
+		}
+	}
+}
+
+func TestSequenceValueIsKept(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, "CREATE TABLE t (id serial, n integer); CREATE SEQUENCE s")
+	exec(t, c, "SET search_path TO "+name+"; INSERT INTO t (n) VALUES (1), (2); SELECT nextval('s'); RESET search_path")
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), "CREATE TABLE t (id serial, n integer, m integer); "+
+		"CREATE SEQUENCE s AS integer INCREMENT BY 5 CACHE 2 START WITH 7; ALTER SEQUENCE s OWNED BY t.m")
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var id, next int
+	if err := c.QueryRowContext(ctx, "SELECT nextval('"+name+".t_id_seq'), nextval('"+name+".s')").Scan(&id, &next); err != nil {
+		t.Fatal(err)
+	}
+	// t_id_seq gave 1 and 2, s gave 1 and now steps by 5.
+	if id != 3 || next != 6 {
+		t.Errorf("the next values are %d and %d, want 3 and 6", id, next)
 	}
 }
 

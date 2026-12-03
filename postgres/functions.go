@@ -68,8 +68,8 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// What calls a function, or uses an operator, an operator class, a text search object or a
-	// type, of the schema: a column of the domain or type, an index or a constraint on such a
+	// What calls a function, or uses an operator, an operator class, a text search object, a
+	// sequence or a type, of the schema: a column of the domain or type, an index or a constraint on such a
 	// column, a domain, a type, a range type, a default
 	// or generation expression, a constraint, an index, a statistics object, a policy, a rule, a
 	// view, or a function.
@@ -107,6 +107,9 @@ WITH f AS (
   JOIN pg_type m ON m.oid = r.rngmultitypid
   JOIN pg_type x ON x.oid IN (t.oid, t.typarray, m.oid, m.typarray)
   WHERE n.nspname = $1
+  UNION ALL
+  SELECT 'pg_class'::regclass, c.oid, 'sequence ' || c.relname || '()'
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S'
   UNION ALL
   SELECT 'pg_ts_config'::regclass, c.oid, 'text search configuration ' || c.cfgname || '()'
   FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace WHERE n.nspname = $1

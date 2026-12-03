@@ -1,0 +1,5 @@
+-- SPDX-License-Identifier: MIT
+INSERT INTO t (n) VALUES (1), (2);
+INSERT INTO u (label) VALUES ('a');
+INSERT INTO g DEFAULT VALUES;
+INSERT INTO old DEFAULT VALUES;

@@ -35,7 +35,29 @@ type Schema struct {
 	// Functions lists of what uses one, columns of the range type or of its multirange type
 	// included, hold its Signature.
 	Ranges []*RangeType
+	// Sequences are the sequences PostgreSQL's schema creates, those of serial columns included.
+	// They are empty on SQLite. The Functions lists of
+	// what uses one, defaults that call nextval on it included, hold its Signature.
+	Sequences []*Sequence
 }
+
+// Sequence is a PostgreSQL sequence. Its current value is state, not schema: it is neither read
+// nor compared.
+type Sequence struct {
+	Name string
+	// Type, Start, Increment, Min, Max, Cache and Cycle are its options.
+	Type                       string
+	Start, Increment, Min, Max int64
+	Cache                      int64
+	Cycle                      bool
+	// OwnedBy is the column that owns it, which drops it when it is dropped, or the zero Use.
+	OwnedBy Use
+	// Def is the CREATE SEQUENCE statement that creates it, without its owner.
+	Def string
+}
+
+// Signature identifies the sequence, such as "sequence orders_id_seq()".
+func (s *Sequence) Signature() string { return "sequence " + s.Name + "()" }
 
 // RangeType is a PostgreSQL range type (CREATE TYPE ... AS RANGE).
 type RangeType struct {
