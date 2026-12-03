@@ -96,7 +96,7 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 ## How it is tested
 
 - A case corpus (`internal/cases`) runs every change kind on both dialects, with rows, on every pull request.
-- The convergence check of ADR-0023 §2 (`internal/history`) runs on `main` and on tags, over every pair of
+- The convergence check of ADR-0023 §2 (`internal/history`) runs on `main`, over every pair of
   consecutive revisions of `my`'s schema history, on SQLite and PostgreSQL 18: the database brought from the old
   revision equals the new revision applied from empty, and a second diff is empty.
 - Tests on databases that hold rows cover table rebuilds, `USING` casts, defaults filling existing rows, rollbacks of

@@ -1,0 +1,40 @@
+name: Release
+
+# The GitHub Release of a version tag. The tag must point at a commit of main whose CI run on
+# main passed lint, test and history (.github/release-check.sh), so that only a commit that passed
+# both checks of ADR-0023 §2 of mycroblog/my is released; the checks are not run again. If the
+# tag is pushed before that run passes, this fails, and re-running it once the run passes creates
+# the Release. The notes are the commits since the previous version tag, grouped by type
+# (.github/release-notes.sh); a maintainer may edit them afterwards.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check that main's CI passed on the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release-check.sh "$GITHUB_SHA"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          .github/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+          prerelease=()
+          if [[ $TAG == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
