@@ -35,13 +35,14 @@ func inspectTriggers(ctx context.Context, q querier, s *schemycro.Schema) error 
 		return nil
 	}
 	err := scan(ctx, q, `
-SELECT c.relname, tg.tgname, pg_get_triggerdef(tg.oid), quote_ident(n.nspname)
+SELECT c.relname, tg.tgname, pg_get_triggerdef(tg.oid), quote_ident(n.nspname),
+       CASE tg.tgenabled WHEN 'D' THEN 'disabled' WHEN 'R' THEN 'replica' WHEN 'A' THEN 'always' ELSE '' END
 FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'v') AND NOT tg.tgisinternal
 ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		var on, qualifier string
 		tg := &schemycro.Trigger{}
-		if err := rows.Scan(&on, &tg.Name, &tg.Def, &qualifier); err != nil {
+		if err := rows.Scan(&on, &tg.Name, &tg.Def, &qualifier, &tg.Enabled); err != nil {
 			return err
 		}
 		// pg_get_triggerdef qualifies the table whatever the search path.
@@ -84,7 +85,8 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 
 // triggers returns the statements that drop the triggers objects decided to drop, which run
 // first, and those that create triggers, which run last: those that are new or change, and those
-// that the plan drops, or that go with their table or view, and that des has.
+// that the plan drops, or that go with their table or view, and that des has. A trigger then
+// gets its enabled state when it differs from the one it has.
 func (p *planner) triggers() (drop, create []string) {
 	type owner struct {
 		name     string
@@ -109,12 +111,30 @@ func (p *planner) triggers() (drop, create []string) {
 	}
 	for _, o := range owners(p.des) {
 		for _, tg := range o.triggers {
-			if c := p.curTrigger(o.name, tg.Name); c == nil || c.Def != tg.Def || p.goneTriggers[triggerKey(o.name, tg.Name)] {
+			c := p.curTrigger(o.name, tg.Name)
+			if c == nil || c.Def != tg.Def || p.goneTriggers[triggerKey(o.name, tg.Name)] {
 				create = append(create, tg.Def)
+				c = &schemycro.Trigger{}
+			}
+			if c.Enabled != tg.Enabled {
+				create = append(create, "ALTER TABLE "+quoteIdent(o.name)+" "+enable(tg.Enabled)+" TRIGGER "+quoteIdent(tg.Name))
 			}
 		}
 	}
 	return drop, create
+}
+
+// enable returns the action of ALTER TABLE that makes a trigger fire as Trigger.Enabled says.
+func enable(state string) string {
+	switch state {
+	case "disabled":
+		return "DISABLE"
+	case "replica":
+		return "ENABLE REPLICA"
+	case "always":
+		return "ENABLE ALWAYS"
+	}
+	return "ENABLE"
 }
 
 // curTrigger returns the trigger name on the table or view on of the current schema, or nil.
