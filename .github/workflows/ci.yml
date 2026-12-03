@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -43,8 +44,10 @@ jobs:
           version: v2.14.0
 
   # The convergence check of ADR-0023 §2 of mycroblog/my, over every pair of revisions of its
-  # schema history, on SQLite and PostgreSQL 18.
+  # schema history, on SQLite and PostgreSQL 18. It runs on main and on tags; pull requests run
+  # the case corpus of internal/cases instead.
   history:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
