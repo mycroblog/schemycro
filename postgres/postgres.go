@@ -300,4 +300,8 @@ func scan(ctx context.Context, q querier, query, name string, row func(*sql.Rows
 	return errors.Join(rows.Err(), rows.Close())
 }
 
+// quoteIdent returns s as a quoted identifier: in double quotes, each double quote doubled, so
+// that the database reads it as exactly s and nothing after it (FuzzQuoteIdent). A name holding
+// NUL makes the statement fail. PostgreSQL cuts an identifier longer than 63 bytes;
+// the names schemycro quotes come from the catalog, where they are already cut.
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
