@@ -54,7 +54,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
   `public` (for extensions), and inspects it, all in one transaction that it rolls back: nothing remains, whatever
   happens. Extensions the schema needs must exist beforehand (`CREATE EXTENSION` in `public`).
 - **SQLite**: `dev` must be an empty database, such as a new in-memory one opened with a single connection. The tables
-  stay in it.
+  stay in it. Functions the schema calls, in defaults too, must exist on `dev`: SQLite checks a default only when a row
+  uses it, so `Desired` compiles the defaults of each table and refuses one that does not compile.
 
 ### Applying
 

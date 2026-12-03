@@ -220,6 +220,28 @@ func TestDesiredNeedsAnEmptyDatabase(t *testing.T) {
 	}
 }
 
+func TestDesiredCompilesDefaults(t *testing.T) {
+	for _, ddl := range []string{
+		`CREATE TABLE t (a TEXT DEFAULT 'x', b INT DEFAULT -1, c REAL DEFAULT +1.5, d BLOB DEFAULT X'00',
+			e TEXT DEFAULT NULL, f INT DEFAULT TRUE, g TEXT DEFAULT CURRENT_TIMESTAMP, h TEXT DEFAULT CURRENT_DATE,
+			i TEXT DEFAULT (datetime('now')), j TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')), k INT DEFAULT (1 + 2),
+			"l m" TEXT DEFAULT 'it''s')`,
+	} {
+		if _, err := sqlite.New().Desired(t.Context(), open(t, ""), ddl); err != nil {
+			t.Errorf("Desired refused a default that SQLite evaluates: %v", err)
+		}
+	}
+	dev := open(t, "")
+	_, err := sqlite.New().Desired(t.Context(), dev, "CREATE TABLE events (id TEXT NOT NULL, at TEXT DEFAULT (now(6)))")
+	if err == nil || !strings.Contains(err.Error(), "events") || !strings.Contains(err.Error(), "now") {
+		t.Errorf("Desired: %v, want an error naming events and the unknown function", err)
+	}
+	var n int
+	if err := dev.QueryRowContext(t.Context(), "SELECT count(*) FROM events").Scan(&n); err != nil || n != 0 {
+		t.Errorf("events holds %d rows (%v), want none", n, err)
+	}
+}
+
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
 		{"view", "v", "CREATE TABLE t (id TEXT); CREATE VIEW v AS SELECT id FROM t"},

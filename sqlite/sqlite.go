@@ -31,7 +31,10 @@ func New() *Dialect { return &Dialect{} }
 
 // Desired implements schemycro.Dialect. dev must be an empty database, such as a new in-memory
 // one; as an in-memory database belongs to one connection, dev must be the connection that
-// opened it. The tables ddl creates remain in dev.
+// opened it. The tables ddl creates remain in dev. As SQLite compiles a column's DEFAULT only
+// when a row omits the column, Desired prepares, without running, an INSERT of default values
+// into each table, and fails if a default does not compile, such as one calling a function dev
+// lacks.
 func (d *Dialect) Desired(ctx context.Context, dev *sql.Conn, ddl string) (*schemycro.Schema, error) {
 	var n int
 	if err := dev.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
@@ -43,7 +46,20 @@ func (d *Dialect) Desired(ctx context.Context, dev *sql.Conn, ddl string) (*sche
 	if _, err := dev.ExecContext(ctx, ddl); err != nil {
 		return nil, fmt.Errorf("desired schema: %w", err)
 	}
-	return d.Inspect(ctx, dev)
+	s, err := d.Inspect(ctx, dev)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range s.Tables {
+		stmt, err := dev.PrepareContext(ctx, insertDefaults(t.Name))
+		if err != nil {
+			return nil, fmt.Errorf("desired schema: the defaults of %s: %w", t.Name, err)
+		}
+		if err := stmt.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 // Diff implements schemycro.Dialect with schemycro.Diff.
@@ -391,6 +407,11 @@ func violations(ctx context.Context, tx *sql.Tx) (int, error) {
 		n++
 	}
 	return n, errors.Join(rows.Err(), rows.Close())
+}
+
+// insertDefaults returns the statement that inserts a row of default values into table.
+func insertDefaults(table string) string {
+	return "INSERT INTO " + quoteIdent(table) + " DEFAULT VALUES"
 }
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
