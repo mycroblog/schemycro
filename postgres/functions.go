@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT
+
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"strings"
+
+	"github.com/mycroblog/schemycro"
+)
+
+// inspectFunctions reads the functions and procedures of the schema s.Name into s, with what
+// they read and call, what calls them, and what Restore needs. The members of an extension are
+// left out; an aggregate or a window function is refused.
+func inspectFunctions(ctx context.Context, q querier, s *schemycro.Schema) error {
+	err := scan(ctx, q, `
+SELECT p.proname, oidvectortypes(p.proargtypes), p.prokind::text, quote_ident(n.nspname),
+       CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) ELSE '' END,
+       COALESCE(pg_get_function_result(p.oid), ''), pg_get_function_arguments(p.oid)
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1 AND NOT EXISTS (
+  SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
+		f := &schemycro.Function{}
+		var kind, qualifier string
+		if err := rows.Scan(&f.Name, &f.Args, &kind, &qualifier, &f.Def, &f.Returns, &f.Params); err != nil {
+			return err
+		}
+		switch kind {
+		case "a":
+			return &schemycro.UnsupportedError{Kind: "aggregate", Name: f.Signature()}
+		case "w":
+			return &schemycro.UnsupportedError{Kind: "window function", Name: f.Signature()}
+		}
+		f.Procedure = kind == "p"
+		// pg_get_functiondef qualifies the name whatever the search path.
+		f.Def = strings.Replace(strings.TrimSpace(f.Def), " "+qualifier+".", " ", 1)
+		s.Functions = append(s.Functions, f)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// What a function reads.
+	err = scan(ctx, q, `
+SELECT DISTINCT p.proname || '(' || oidvectortypes(p.proargtypes) || ')', r.relname, COALESCE(a.attname, '')
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.refclassid = 'pg_class'::regclass
+JOIN pg_class r ON r.oid = d.refobjid AND r.relnamespace = n.oid
+LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
+WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
+		var signature string
+		var u schemycro.Use
+		if err := rows.Scan(&signature, &u.Relation, &u.Column); err != nil {
+			return err
+		}
+		if f := s.Function(signature); f != nil {
+			f.Uses = append(f.Uses, u)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// What calls a function of the schema: a default or generation expression, a check, an
+	// index, a view, or another function.
+	err = scan(ctx, q, `
+WITH f AS (
+  SELECT p.oid, p.proname || '(' || oidvectortypes(p.proargtypes) || ')' AS signature
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1),
+d AS (
+  SELECT DISTINCT d.classid, d.objid, f.signature FROM pg_depend d JOIN f ON f.oid = d.refobjid
+  WHERE d.refclassid = 'pg_proc'::regclass AND d.deptype = 'n')
+SELECT 'column', c.relname, a.attname, d.signature
+FROM d JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.objid
+JOIN pg_class c ON c.oid = ad.adrelid JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
+UNION ALL
+SELECT 'constraint', c.relname, con.conname, d.signature
+FROM d JOIN pg_constraint con ON d.classid = 'pg_constraint'::regclass AND con.oid = d.objid
+JOIN pg_class c ON c.oid = con.conrelid
+UNION ALL
+SELECT 'index', t.relname, i.relname, d.signature
+FROM d JOIN pg_class i ON d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'
+JOIN pg_index x ON x.indexrelid = i.oid JOIN pg_class t ON t.oid = x.indrelid
+UNION ALL
+SELECT 'view', v.relname, '', d.signature
+FROM d JOIN pg_rewrite rw ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid
+JOIN pg_class v ON v.oid = rw.ev_class
+UNION ALL
+SELECT 'function', p.proname || '(' || oidvectortypes(p.proargtypes) || ')', '', d.signature
+FROM d JOIN pg_proc p ON d.classid = 'pg_proc'::regclass AND p.oid = d.objid
+ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
+		var kind, owner, object, signature string
+		if err := rows.Scan(&kind, &owner, &object, &signature); err != nil {
+			return err
+		}
+		switch kind {
+		case "column":
+			if t := s.Table(owner); t != nil {
+				if c := t.Column(object); c != nil {
+					c.Functions = append(c.Functions, signature)
+				}
+			}
+		case "constraint":
+			if t := s.Table(owner); t != nil {
+				for _, k := range t.Constraints {
+					if k.Name == object {
+						k.Functions = append(k.Functions, signature)
+					}
+				}
+			}
+		case "index":
+			if t := s.Table(owner); t != nil {
+				if i := t.Index(object); i != nil {
+					i.Functions = append(i.Functions, signature)
+				}
+			}
+		case "view":
+			if v := s.View(owner); v != nil {
+				v.Functions = append(v.Functions, signature)
+			}
+		case "function":
+			if f := s.Function(owner); f != nil && owner != signature {
+				f.Functions = append(f.Functions, signature)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// The owner and the comment, quoted by PostgreSQL.
+	err = scan(ctx, q, `
+SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
+       quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
+       quote_ident(pg_get_userbyid(p.proowner)), p.proacl IS NOT NULL,
+       COALESCE(quote_literal(obj_description(p.oid, 'pg_proc')), '')
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = $1 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
+		var signature, routine, owner, comment string
+		var acl bool
+		if err := rows.Scan(&signature, &routine, &owner, &acl, &comment); err != nil {
+			return err
+		}
+		f := s.Function(signature)
+		if f == nil {
+			return nil
+		}
+		f.Restore = append(f.Restore, "ALTER ROUTINE "+routine+" OWNER TO "+owner)
+		if acl {
+			// The function had privileges other than the default ones: they replace those.
+			f.Restore = append(f.Restore, "REVOKE ALL ON ROUTINE "+routine+" FROM PUBLIC, "+owner)
+		}
+		if comment != "" {
+			f.Restore = append(f.Restore, "COMMENT ON ROUTINE "+routine+" IS "+comment)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// The privileges, as granted by the owner.
+	return scan(ctx, q, `
+SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
+       quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
+       CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(e.grantee)) END,
+       e.privilege_type, e.is_grantable
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace, aclexplode(p.proacl) e
+WHERE n.nspname = $1 ORDER BY 1, 3, 4`, s.Name, func(rows *sql.Rows) error {
+		var signature, routine, grantee, privilege string
+		var grantable bool
+		if err := rows.Scan(&signature, &routine, &grantee, &privilege, &grantable); err != nil {
+			return err
+		}
+		f := s.Function(signature)
+		if f == nil {
+			return nil
+		}
+		stmt := "GRANT " + privilege + " ON ROUTINE " + routine + " TO " + grantee
+		if grantable {
+			stmt += " WITH GRANT OPTION"
+		}
+		// After the owner and the revocation, before the comment.
+		i := len(f.Restore)
+		if i > 0 && strings.HasPrefix(f.Restore[i-1], "COMMENT ON ROUTINE ") {
+			i--
+		}
+		f.Restore = slices.Insert(f.Restore, i, stmt)
+		return nil
+	})
+}

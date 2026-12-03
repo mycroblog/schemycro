@@ -107,6 +107,9 @@ type Column struct {
 	// column reads, from pg_depend. PostgreSQL refuses to change their type while the generated
 	// column exists. Diff ignores it, as the expression determines it.
 	Uses []string
+	// Functions lists, on PostgreSQL, the signatures (see Function.Signature) of the schema's
+	// functions that the column's default or generation expression calls. Diff ignores it.
+	Functions []string
 	// Def holds, on SQLite, the normalized clauses of the column definition that the other
 	// fields and the column's constraints do not represent, such as a conflict clause. It is
 	// empty on PostgreSQL.
@@ -140,6 +143,9 @@ type Constraint struct {
 	Def string
 	// References is the table a foreign key references, or empty.
 	References string
+	// Functions lists, on PostgreSQL, the signatures of the schema's functions that a check
+	// calls. Diff ignores it.
+	Functions []string
 }
 
 // Key identifies the constraint within its table: its name, or, for an unnamed SQLite
@@ -161,6 +167,9 @@ type Index struct {
 	// SQL is SQLite's CREATE INDEX statement as stored in sqlite_schema, used to create the
 	// index. It is empty on PostgreSQL.
 	SQL string
+	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the index
+	// calls. Diff ignores it.
+	Functions []string
 }
 
 // View is a view.
@@ -179,6 +188,9 @@ type View struct {
 	// Uses lists what the view reads: tables and views, and on PostgreSQL their columns. The
 	// planners order the plan by it. Diff ignores it, as the query determines it.
 	Uses []Use
+	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the view
+	// calls. Diff ignores it.
+	Functions []string
 	// Restore lists, on PostgreSQL, the statements that give the view back its owner, its
 	// privileges and its comment after a plan drops and creates it again. Diff ignores it.
 	Restore []string
@@ -206,10 +218,21 @@ type Function struct {
 	Procedure bool
 	// Def is the statement that creates the function, as PostgreSQL reads it back.
 	Def string
-	// Uses lists the tables and views of the schema the function depends on, such as those a
-	// body in standard SQL reads. The planner orders the plan by it. Diff ignores it, as the
-	// definition determines it.
+	// Returns is the function's result type, and Params its parameters with their names,
+	// modes and defaults, as PostgreSQL writes them. They tell whether CREATE OR REPLACE can
+	// change the function. Diff ignores them, as Def holds them.
+	Returns string
+	Params  string
+	// Uses lists the tables and views of the schema the function depends on, and their columns,
+	// such as those a body in standard SQL reads. The planner orders the plan by it. Diff ignores
+	// it, as the definition determines it.
 	Uses []Use
+	// Functions lists the signatures of the schema's other functions that a body in standard SQL
+	// calls. Diff ignores it.
+	Functions []string
+	// Restore lists the statements that give the function back its owner, its privileges and its
+	// comment after a plan drops and creates it again. Diff ignores it.
+	Restore []string
 }
 
 // Signature is the name and the argument types of the function, such as "f(integer, text)".
