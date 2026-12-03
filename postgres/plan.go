@@ -23,8 +23,10 @@ import (
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
 //     dropped;
-//  3. what calls a function that the plan drops is removed: defaults, generated columns and
-//     checks, one ALTER TABLE per table;
+//  3. the domains the plan keeps drop the defaults, NOT NULL and checks that change (see
+//     alterDomains); what calls a function that the plan drops is removed: defaults, generated
+//     columns and checks, and the columns of a domain the plan drops are cast to its base type,
+//     one ALTER TABLE per table;
 //  4. the tables and the other functions that go, or that the plan drops to create again, are
 //     dropped, dependents first;
 //  5. each table that stays and calls no function that the plan creates or changes gets one
@@ -35,7 +37,8 @@ import (
 //     the plan creates or replaces;
 //  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
 //     stored generated columns and the checks that call a function whose body changed are
-//     computed and checked again;
+//     computed and checked again; then the domains set and add their defaults, NOT NULL and
+//     checks;
 //  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
 //     one ALTER TABLE for its options and those of its columns, its replica identity and its
 //     row-level security, and
@@ -137,6 +140,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts := slices.Concat(firstColls, dropTriggers, dropRules, dropPolicies, dropStatistics, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
+	firstDomains, lastDomains := p.alterDomains()
+	stmts = append(stmts, firstDomains...)
 	for _, t := range cur.Tables {
 		if a := p.pre[t.Name]; len(a) > 0 {
 			stmts = append(stmts, alterStmt(t.Name, a))
@@ -154,6 +159,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			stmts = append(stmts, alterStmt(t.Name, a))
 		}
 	}
+	stmts = append(stmts, lastDomains...)
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.options(stmts)...)
 	stmts = append(stmts, createStatistics...)
@@ -292,6 +298,15 @@ func (p *planner) objects() {
 				}
 			}
 		}
+		// A column of a domain the plan drops is cast to its base type around it.
+		for _, ct := range p.cur.Tables {
+			for _, c := range ct.Columns {
+				if d, _ := domainOf(p.cur, c.Type); d != nil && p.goneFns[d.Signature()] && !blocked[ct.Name][c.Name] {
+					block(ct.Name, c.Name)
+					more = true
+				}
+			}
+		}
 		for _, v := range p.cur.Views {
 			if !p.goneViews[v.Name] && (reads(v.Uses) || p.calls(v.Functions, p.goneFns)) {
 				p.goneViews[v.Name], more = true, true
@@ -349,6 +364,18 @@ func (p *planner) tables() {
 				}
 				dropCols = append(dropCols, "DROP COLUMN "+quoteIdent(c.Name))
 				dropped = true
+			case p.castsDomain(c):
+				// The column holds its domain's base type while the plan drops the domain, and
+				// gets the domain back with the other actions.
+				_, base := domainOf(p.cur, c.Type)
+				k := *c
+				if c.Default != "" {
+					dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP DEFAULT")
+					k.Default = ""
+				}
+				dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" TYPE "+base+" USING "+quoteIdent(c.Name)+"::"+base)
+				k.Type = base
+				after.Columns = append(after.Columns, &k)
 			case c.Default != "" && p.calls(c.Functions, p.goneFns):
 				dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP DEFAULT")
 				k := *c
@@ -395,6 +422,12 @@ func (p *planner) tables() {
 			slices.ContainsFunc(dt.Constraints, func(k *schemycro.Constraint) bool { return p.calls(k.Functions, made) })
 		p.post[dt.Name] = len(p.pre[dt.Name]) > 0 || callsMade
 	}
+}
+
+// castsDomain reports whether c, a column of cur, holds a domain that the plan drops.
+func (p *planner) castsDomain(c *schemycro.Column) bool {
+	d, _ := domainOf(p.cur, c.Type)
+	return d != nil && p.goneFns[d.Signature()]
 }
 
 // drops returns the statements that drop the tables (by name) and the functions that go, each

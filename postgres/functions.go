@@ -67,8 +67,8 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// What calls a function, or uses an operator, an operator class or a text search object, of
-	// the schema: a default
+	// What calls a function, or uses an operator, an operator class, a text search object or a
+	// domain, of the schema: a column of the domain, a domain, a default
 	// or generation expression, a constraint, an index, a statistics object, a policy, a rule, a
 	// view, or a function.
 	err = scan(ctx, q, `
@@ -84,18 +84,36 @@ WITH f AS (
   FROM pg_opclass c JOIN pg_am a ON a.oid = c.opcmethod JOIN pg_namespace n ON n.oid = c.opcnamespace
   WHERE n.nspname = $1
   UNION ALL
+  SELECT 'pg_type'::regclass, t.oid, 'domain ' || t.typname || '()'
+  FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $1 AND t.typtype = 'd'
+  UNION ALL
+  SELECT 'pg_type'::regclass, a.oid, 'domain ' || t.typname || '()'
+  FROM pg_type a JOIN pg_type t ON t.oid = a.typelem JOIN pg_namespace n ON n.oid = t.typnamespace
+  WHERE n.nspname = $1 AND t.typtype = 'd' AND t.typarray = a.oid
+  UNION ALL
   SELECT 'pg_ts_config'::regclass, c.oid, 'text search configuration ' || c.cfgname || '()'
   FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace WHERE n.nspname = $1
   UNION ALL
   SELECT 'pg_ts_dict'::regclass, d.oid, 'text search dictionary ' || d.dictname || '()'
   FROM pg_ts_dict d JOIN pg_namespace n ON n.oid = d.dictnamespace WHERE n.nspname = $1),
 d AS (
-  SELECT DISTINCT d.classid, d.objid, f.signature FROM pg_depend d
+  SELECT DISTINCT d.classid, d.objid, d.objsubid, f.signature FROM pg_depend d
   JOIN f ON f.oid = d.refobjid AND f.classid = d.refclassid
   WHERE d.deptype = 'n')
 SELECT 'column', c.relname, a.attname, d.signature
 FROM d JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.objid
 JOIN pg_class c ON c.oid = ad.adrelid JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
+UNION ALL
+SELECT 'column', c.relname, a.attname, d.signature
+FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid AND c.relkind = 'r' AND d.objsubid > 0
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+UNION ALL
+SELECT 'domain', t.typname, '', d.signature
+FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'd'
+UNION ALL
+SELECT 'domain', t.typname, '', d.signature
+FROM d JOIN pg_constraint con ON d.classid = 'pg_constraint'::regclass AND con.oid = d.objid
+JOIN pg_type t ON t.oid = con.contypid
 UNION ALL
 SELECT 'constraint', c.relname, con.conname, d.signature
 FROM d JOIN pg_constraint con ON d.classid = 'pg_constraint'::regclass AND con.oid = d.objid
@@ -128,7 +146,7 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		switch kind {
 		case "column":
 			if t := s.Table(owner); t != nil {
-				if c := t.Column(object); c != nil {
+				if c := t.Column(object); c != nil && !slices.Contains(c.Functions, signature) {
 					c.Functions = append(c.Functions, signature)
 				}
 			}
@@ -143,6 +161,12 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		case "rule":
 			if r := findRule(rulesOf(s, owner), object); r != nil {
 				r.Functions = append(r.Functions, signature)
+			}
+		case "domain":
+			for _, dm := range s.Domains {
+				if dm.Name == owner && !slices.Contains(dm.Functions, signature) {
+					dm.Functions = append(dm.Functions, signature)
+				}
 			}
 		case "policy":
 			if t := s.Table(owner); t != nil {

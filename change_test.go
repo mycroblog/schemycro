@@ -38,6 +38,9 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddTextSearchDictionary, schemycro.DropTextSearchDictionary, schemycro.ChangeTextSearchDictionary,
 		schemycro.AddTextSearchConfiguration, schemycro.DropTextSearchConfiguration,
 		schemycro.ChangeTextSearchConfiguration,
+		schemycro.AddDomain, schemycro.DropDomain, schemycro.ChangeDomainType, schemycro.ChangeDomainCollation,
+		schemycro.ChangeDomainDefault, schemycro.SetDomainNotNull, schemycro.DropDomainNotNull,
+		schemycro.AddDomainCheck, schemycro.DropDomainCheck, schemycro.ChangeDomainCheck,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {

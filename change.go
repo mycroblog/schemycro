@@ -169,6 +169,29 @@ const (
 	// stored generated columns that use it are built again.
 	ChangeTextSearchConfiguration ChangeKind = "change text search configuration"
 
+	// AddDomain adds a domain.
+	AddDomain ChangeKind = "add domain"
+	// DropDomain drops a domain.
+	DropDomain ChangeKind = "drop domain"
+	// ChangeDomainType changes the base type of a domain, which is dropped and created again with
+	// its columns cast to the old base type and back, and what uses it.
+	ChangeDomainType ChangeKind = "change domain type"
+	// ChangeDomainCollation changes the collation of a domain, planned as ChangeDomainType is.
+	ChangeDomainCollation ChangeKind = "change domain collation"
+	// ChangeDomainDefault changes the default of a domain.
+	ChangeDomainDefault ChangeKind = "change domain default"
+	// SetDomainNotNull makes a domain NOT NULL, which fails on null values of its columns.
+	SetDomainNotNull ChangeKind = "set domain not null"
+	// DropDomainNotNull lets a domain be null.
+	DropDomainNotNull ChangeKind = "drop domain not null"
+	// AddDomainCheck adds a check to a domain, which fails on values of its columns that break it.
+	AddDomainCheck ChangeKind = "add domain check"
+	// DropDomainCheck drops a check of a domain.
+	DropDomainCheck ChangeKind = "drop domain check"
+	// ChangeDomainCheck changes a check of a domain, which fails on values of its columns that
+	// break it.
+	ChangeDomainCheck ChangeKind = "change domain check"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -206,8 +229,8 @@ type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
-	// text search dictionary or configuration, or that of the operator, class or family (see
-	// diffOperators).
+	// domain, of the text search dictionary or configuration, or that of the operator, class or
+	// family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
 	// change is about: a constraint's name, or the column of an unnamed SQLite column
@@ -260,6 +283,7 @@ func Diff(current, desired *Schema) []Change {
 	out := diffCollations(current.Collations, desired.Collations)
 	out = append(out, diffOperators(current, desired)...)
 	out = append(out, diffTextSearch(current, desired)...)
+	out = append(out, diffDomains(current.Domains, desired.Domains)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -602,6 +626,68 @@ func diffTextSearch(current, desired *Schema) []Change {
 		dictionaries(current), dictionaries(desired))
 	return append(out, diff([3]ChangeKind{AddTextSearchConfiguration, DropTextSearchConfiguration, ChangeTextSearchConfiguration},
 		configurations(current), configurations(desired))...)
+}
+
+// diffDomains lists the changes between the domains of the schemas. A change's Table is the
+// domain's name, and Object the name of its check.
+func diffDomains(current, desired []*Domain) []Change {
+	find := func(ds []*Domain, name string) *Domain {
+		for _, d := range ds {
+			if d.Name == name {
+				return d
+			}
+		}
+		return nil
+	}
+	check := func(ks []*Constraint, name string) *Constraint {
+		for _, k := range ks {
+			if k.Name == name {
+				return k
+			}
+		}
+		return nil
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropDomain, Table: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		c := find(current, d.Name)
+		if c == nil {
+			out = append(out, Change{Kind: AddDomain, Table: d.Name, To: d.Def})
+			continue
+		}
+		add := func(kind ChangeKind, object, from, to string) {
+			if from != to {
+				out = append(out, Change{Kind: kind, Table: d.Name, Object: object, From: from, To: to})
+			}
+		}
+		add(ChangeDomainType, "", c.Type, d.Type)
+		add(ChangeDomainCollation, "", c.Collation, d.Collation)
+		add(ChangeDomainDefault, "", c.Default, d.Default)
+		switch {
+		case d.NotNull && !c.NotNull:
+			out = append(out, Change{Kind: SetDomainNotNull, Table: d.Name})
+		case c.NotNull && !d.NotNull:
+			out = append(out, Change{Kind: DropDomainNotNull, Table: d.Name})
+		}
+		for _, k := range c.Checks {
+			if check(d.Checks, k.Name) == nil {
+				out = append(out, Change{Kind: DropDomainCheck, Table: d.Name, Object: k.Name, From: k.Def})
+			}
+		}
+		for _, k := range d.Checks {
+			switch ck := check(c.Checks, k.Name); {
+			case ck == nil:
+				out = append(out, Change{Kind: AddDomainCheck, Table: d.Name, Object: k.Name, To: k.Def})
+			case ck.Def != k.Def:
+				out = append(out, Change{Kind: ChangeDomainCheck, Table: d.Name, Object: k.Name, From: ck.Def, To: k.Def})
+			}
+		}
+	}
+	return out
 }
 
 // diffCollations lists the changes between the collations of the schema.

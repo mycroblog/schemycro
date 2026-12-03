@@ -314,6 +314,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectTextSearch(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectDomains(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -465,7 +468,7 @@ func own(alias string) string {
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
-// and foreign tables, types of its own (enums, domains, and others), the members of an operator
+// and foreign tables, types of its own other than domains (enums, and others), the members of an operator
 // family that belong to none of its classes, text search parsers and templates, conversions;
 // tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
@@ -483,9 +486,9 @@ SELECT kind, object FROM (
     AND NOT (c.relkind = 'S' AND EXISTS (
       SELECT 1 FROM pg_depend dp WHERE dp.classid = 'pg_class'::regclass AND dp.objid = c.oid AND dp.deptype = 'i'))
   UNION ALL
-  SELECT CASE t.typtype WHEN 'e' THEN 'enum' WHEN 'd' THEN 'domain' ELSE 'type' END, t.typname::text
+  SELECT CASE t.typtype WHEN 'e' THEN 'enum' ELSE 'type' END, t.typname::text
   FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-  WHERE n.nspname = $1 AND t.typrelid = 0
+  WHERE n.nspname = $1 AND t.typrelid = 0 AND t.typtype <> 'd'
     AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
     AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngmultitypid = t.oid)
     AND NOT EXISTS (
