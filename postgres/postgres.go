@@ -405,8 +405,13 @@ WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func
 }
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
-// the library does not handle: sequences, partitioned and foreign tables, and types of its own (enums, domains, and others). Identity columns and
-// exclusion constraints are found as the columns and constraints are read.
+// the library does not handle, other than the members of an extension: sequences, partitioned
+// and foreign tables, types of its own (enums, domains, and others), collations, operators,
+// operator classes and families, text search objects, conversions, extended statistics,
+// policies, rules other than a view's own; tables with row-level security, inheritance, no
+// logging, storage parameters or a replica identity other than the default; and columns with a
+// storage, compression, statistics target or options other than the default. Identity columns
+// and exclusion constraints are found as the columns and constraints are read.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
 	err := scan(ctx, q, `
@@ -425,6 +430,89 @@ SELECT kind, object FROM (
   WHERE n.nspname = $1 AND t.typrelid = 0
     AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
     AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngmultitypid = t.oid)
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'collation', o.collname::text
+  FROM pg_collation o JOIN pg_namespace n ON n.oid = o.collnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_collation'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'operator', o.oprname::text
+  FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_operator'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'operator class', o.opcname::text
+  FROM pg_opclass o JOIN pg_namespace n ON n.oid = o.opcnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_opclass'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'operator family', o.opfname::text
+  FROM pg_opfamily o JOIN pg_namespace n ON n.oid = o.opfnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_opfamily'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'text search configuration', o.cfgname::text
+  FROM pg_ts_config o JOIN pg_namespace n ON n.oid = o.cfgnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_config'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'text search dictionary', o.dictname::text
+  FROM pg_ts_dict o JOIN pg_namespace n ON n.oid = o.dictnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_dict'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'text search parser', o.prsname::text
+  FROM pg_ts_parser o JOIN pg_namespace n ON n.oid = o.prsnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_parser'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'text search template', o.tmplname::text
+  FROM pg_ts_template o JOIN pg_namespace n ON n.oid = o.tmplnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_template'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'conversion', o.conname::text
+  FROM pg_conversion o JOIN pg_namespace n ON n.oid = o.connamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_conversion'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'statistics', o.stxname::text
+  FROM pg_statistic_ext o JOIN pg_namespace n ON n.oid = o.stxnamespace
+  WHERE n.nspname = $1 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_statistic_ext'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'policy', c.relname || '.' || pol.polname
+  FROM pg_policy pol JOIN pg_class c ON c.oid = pol.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = $1
+  UNION ALL
+  SELECT 'rule', c.relname || '.' || rw.rulename
+  FROM pg_rewrite rw JOIN pg_class c ON c.oid = rw.ev_class JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = $1 AND rw.rulename <> '_RETURN'
+  UNION ALL
+  SELECT k.kind, c.relname::text
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid,
+  LATERAL (VALUES
+    ('row-level security', c.relrowsecurity OR c.relforcerowsecurity),
+    ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid)),
+    ('unlogged table', c.relpersistence = 'u'),
+    ('storage parameters', c.reloptions IS NOT NULL OR toast.reloptions IS NOT NULL),
+    ('replica identity', c.relreplident <> 'd')
+  ) AS k(kind, found)
+  WHERE n.nspname = $1 AND c.relkind = 'r' AND k.found
+  UNION ALL
+  SELECT k.kind, c.relname || '.' || a.attname
+  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_type t ON t.oid = a.atttypid,
+  LATERAL (VALUES
+    ('column storage', a.attstorage <> t.typstorage),
+    ('column compression', a.attcompression <> ''),
+    ('column statistics target', a.attstattarget IS NOT NULL),
+    ('column options', a.attoptions IS NOT NULL)
+  ) AS k(kind, found)
+  WHERE n.nspname = $1 AND c.relkind IN ('r', 'm') AND a.attnum > 0 AND NOT a.attisdropped AND k.found
 ) o ORDER BY kind, object LIMIT 1`, name, func(rows *sql.Rows) error {
 		found = &schemycro.UnsupportedError{}
 		return rows.Scan(&found.Kind, &found.Name)
