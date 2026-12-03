@@ -253,9 +253,34 @@ CREATE VIEW b AS SELECT id FROM t; CREATE VIEW a AS SELECT id FROM b`); err != n
 	}
 }
 
+func TestDesiredCompilesTriggers(t *testing.T) {
+	if _, err := sqlite.New().Desired(t.Context(), open(t, ""), `CREATE TABLE t (id TEXT, g TEXT AS (id || '!'));
+CREATE TABLE log (id TEXT, what TEXT);
+CREATE VIEW v AS SELECT id FROM t;
+CREATE TRIGGER t_ins AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.id, 'insert'); END;
+CREATE TRIGGER t_upd AFTER UPDATE OF id ON t BEGIN INSERT INTO log VALUES (new.id, 'update'); END;
+CREATE TRIGGER t_del AFTER DELETE ON t BEGIN INSERT INTO log VALUES (old.id, 'delete'); END;
+CREATE TRIGGER v_ins INSTEAD OF INSERT ON v BEGIN INSERT INTO t (id) VALUES (new.id); END;
+CREATE TRIGGER v_upd INSTEAD OF UPDATE ON v BEGIN UPDATE t SET id = new.id WHERE id = old.id; END;
+CREATE TRIGGER v_del INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE id = old.id; END`); err != nil {
+		t.Errorf("Desired refused triggers that use what exists: %v", err)
+	}
+	for _, tc := range []struct{ name, ddl string }{
+		{"on_insert", "CREATE TRIGGER on_insert AFTER INSERT ON t BEGIN INSERT INTO missing VALUES (1); END"},
+		{"on_update", "CREATE TRIGGER on_update BEFORE UPDATE OF id ON t BEGIN INSERT INTO missing VALUES (1); END"},
+		{"on_delete", "CREATE TRIGGER on_delete AFTER DELETE ON t BEGIN INSERT INTO missing VALUES (1); END"},
+		{"on_view", "CREATE VIEW v AS SELECT id FROM t; CREATE TRIGGER on_view INSTEAD OF UPDATE ON v BEGIN INSERT INTO missing VALUES (1); END"},
+	} {
+		_, err := sqlite.New().Desired(t.Context(), open(t, ""), "CREATE TABLE t (id TEXT); "+tc.ddl)
+		if err == nil || !strings.Contains(err.Error(), tc.name) || !strings.Contains(err.Error(), "missing") {
+			t.Errorf("Desired: %v, want an error naming %s and the missing table", err, tc.name)
+		}
+	}
+}
+
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
-		{"trigger", "tg", "CREATE TABLE t (id TEXT); CREATE TRIGGER tg AFTER INSERT ON t BEGIN SELECT 1; END"},
+		{"virtual table", "v", "CREATE VIRTUAL TABLE v USING fts5(a)"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			var u *schemycro.UnsupportedError

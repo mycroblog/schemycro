@@ -11,8 +11,8 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   databases back: PostgreSQL's catalog in canonical form, and SQLite's stored `CREATE` statements, normalized and
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
-  foreign keys, defaults, collations, generated columns, views, SQLite's `STRICT` and `WITHOUT ROWID`, and PostgreSQL's
-  functions and procedures.
+  foreign keys, defaults, collations, generated columns, views, SQLite's `STRICT`, `WITHOUT ROWID` and triggers, and
+  PostgreSQL's functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -56,8 +56,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
   happens. Extensions the schema needs must exist beforehand (`CREATE EXTENSION` in `public`).
 - **SQLite**: `dev` must be an empty database, such as a new in-memory one opened with a single connection. The tables
   stay in it. Functions the schema calls, in defaults too, must exist on `dev`: SQLite checks a default only when a row
-  uses it, and a view only when it is read, so `Desired` compiles the defaults of each table and each view, and refuses
-  one that does not compile.
+  uses it, a view only when it is read, and a trigger only when it fires, so `Desired` compiles each view, each trigger
+  and the defaults of each table, and refuses one that does not compile.
 
 ### Applying
 
@@ -77,9 +77,11 @@ err = d.Apply(ctx, conn, plan) // one transaction
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
-  keeping its rows and recreating its indexes. SQLite has no `ALTER VIEW`: a view that changes is dropped and created.
-  As SQLite checks every view when the rebuild renames its table, the views that read a table that is rebuilt or
-  dropped, and the views that read those, are dropped first and created last, in dependency order. Before committing,
+  keeping its rows and recreating its indexes and triggers. SQLite has no `ALTER VIEW`: a view that changes is dropped
+  and created, and so is a trigger. As SQLite checks every view and trigger when the rebuild renames its table, the
+  views that read a table that is rebuilt or dropped, and the views that read those, are dropped first and created
+  last, in dependency order; the triggers that name such a table or view are dropped first and created after the
+  views. Before committing,
   `Apply` runs `PRAGMA foreign_key_check` and rolls back if the plan increased the number of violations.
 
 ### Change kinds
@@ -87,7 +89,7 @@ err = d.Apply(ctx, conn, plan) // one transaction
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
 a view (`AddView`, `DropView`, `ChangeView`), a trigger on a table or a view (`AddTrigger`, `DropTrigger`,
-`ChangeTrigger`; no dialect reads triggers yet), or a function or procedure (`AddFunction`, `DropFunction`,
+`ChangeTrigger`; SQLite only), or a function or procedure (`AddFunction`, `DropFunction`,
 `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
@@ -99,7 +101,7 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: materialized views,
   sequences (`serial` included), identity columns, triggers, aggregates and window functions, types of the schema's own
   (enums, domains, composite and range types), partitioned and foreign tables, and exclusion constraints. On SQLite:
-  triggers and virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
+  virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
   functions, are neither read nor refused: create them before applying.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
 - **Data migrations.** A change that rows violate (a new `CHECK`, unique index, or `NOT NULL`) fails, and the whole
@@ -113,8 +115,8 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
   given as a string reads or calls.
 - **SQLite text comparison.** SQLite keeps no canonical form of expressions, so two texts that mean the same, such as a
   reordered `IN` list, differ and rebuild the table: safe, but slow on a big table. SQLite records no dependencies
-  either, so a view is taken to read every table and view its text names, even where the name is a column's: such a
-  view may be dropped and created with a table it does not read.
+  either, so a view or a trigger is taken to use every table and view its text names, even where the name is a
+  column's: such a view or trigger may be dropped and created with a table it does not use.
 - **Several schemas at once.** A PostgreSQL dialect manages the tables of one schema.
 
 ## How it is tested

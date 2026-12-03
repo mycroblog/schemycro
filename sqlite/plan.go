@@ -20,14 +20,15 @@ import (
 // unenforced and checks them before it commits.
 //
 // SQLite has no ALTER VIEW, so a view that changes is dropped and created. As SQLite checks
-// every view when a table is renamed, a rebuild needs the views that read the table gone: the
-// plan drops them, and those that read a view it drops, before the other statements, and creates
-// them again after them.
+// every view and trigger when a table is renamed, a rebuild needs the views and triggers that
+// name the table gone: the plan drops them, and the views and triggers that name a view it
+// drops, before the other statements, and creates them again after them. A trigger that changes
+// is dropped and created too, as is one whose table is rebuilt or whose view is created again.
 //
-// The statements run in this order: drop the views that go or change and those that read a
-// table that is rebuilt or goes, dependents first; drop the indexes that change or go, drop the
-// tables that go; create, rebuild, and add columns to tables; create the indexes; then create
-// the views, each after the views it reads.
+// The statements run in this order: drop those triggers; drop the views that go or change and
+// those that read a table that is rebuilt or goes, dependents first; drop the indexes that
+// change or go, drop the tables that go; create, rebuild, and add columns to tables; create the
+// indexes; create the views, each after the views it reads; then create the triggers.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
 	byTable := map[string][]schemycro.Change{}
@@ -38,7 +39,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		case schemycro.DropView, schemycro.ChangeView:
 			gone[c.Table] = true
 			continue
-		case schemycro.AddView:
+		case schemycro.AddView, schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger:
 			continue
 		}
 		if _, ok := byTable[c.Table]; !ok {
@@ -94,7 +95,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	dropViews, createViews := views(cur, des, gone, replaced)
-	stmts := slices.Concat(dropViews, dropIdx, dropTables, tables, addIdx, createViews)
+	dropTriggers, createTriggers := triggers(cur, des, replaced, gone)
+	stmts := slices.Concat(dropTriggers, dropViews, dropIdx, dropTables, tables, addIdx, createViews, createTriggers)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
 
