@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+
+package schemycro
+
+// commented is an object that can carry a comment: the name of the table, view or other object
+// it is or belongs to, its key (see comments), and its comment.
+type commented struct {
+	table, key, comment string
+}
+
+// comments lists the objects of s that can carry a comment. A key names the object and its kind,
+// such as "table t", "column t.c" (of a table, a view, a materialized view or a composite type),
+// "constraint t.k" (of a table or a domain), "index i", "trigger t.x", or the Signature of a
+// function, a domain, a type or another object that has one.
+func comments(s *Schema) []commented {
+	var out []commented
+	add := func(table, key, comment string) { out = append(out, commented{table, key, comment}) }
+	columns := func(owner string, cs []*Column) {
+		for _, c := range cs {
+			add(owner, "column "+owner+"."+c.Name, c.Comment)
+		}
+	}
+	for _, t := range s.Tables {
+		add(t.Name, "table "+t.Name, t.Comment)
+		columns(t.Name, t.Columns)
+		for _, k := range t.Constraints {
+			add(t.Name, "constraint "+t.Name+"."+k.Name, k.Comment)
+		}
+		for _, i := range t.Indexes {
+			add(t.Name, "index "+i.Name, i.Comment)
+		}
+		for _, tg := range t.Triggers {
+			add(t.Name, "trigger "+t.Name+"."+tg.Name, tg.Comment)
+		}
+		for _, p := range t.Policies {
+			add(t.Name, "policy "+t.Name+"."+p.Name, p.Comment)
+		}
+		for _, r := range t.Rules {
+			add(t.Name, "rule "+t.Name+"."+r.Name, r.Comment)
+		}
+		for _, st := range t.Statistics {
+			add(t.Name, "statistics "+st.Name, st.Comment)
+		}
+	}
+	view := func(kind string, v *View) {
+		add(v.Name, kind+" "+v.Name, v.Comment)
+		columns(v.Name, v.Columns)
+		for _, tg := range v.Triggers {
+			add(v.Name, "trigger "+v.Name+"."+tg.Name, tg.Comment)
+		}
+		for _, r := range v.Rules {
+			add(v.Name, "rule "+v.Name+"."+r.Name, r.Comment)
+		}
+	}
+	for _, v := range s.Views {
+		view("view", v)
+	}
+	for _, m := range s.MaterializedViews {
+		view("materialized view", &m.View)
+		for _, i := range m.Indexes {
+			add(m.Name, "index "+i.Name, i.Comment)
+		}
+	}
+	for _, f := range s.Functions {
+		add(f.Signature(), f.Signature(), f.Comment)
+	}
+	for _, c := range s.Collations {
+		add(c.Name, "collation "+c.Name, c.Comment)
+	}
+	for _, o := range s.Operators {
+		add(o.Signature(), o.Signature(), o.Comment)
+	}
+	for _, c := range s.OperatorClasses {
+		add(c.Signature(), c.Signature(), c.Comment)
+	}
+	for _, f := range s.OperatorFamilies {
+		add(f.Signature(), f.Signature(), f.Comment)
+	}
+	for _, d := range s.TextSearchDictionaries {
+		add(d.Name, d.Signature(), d.Comment)
+	}
+	for _, c := range s.TextSearchConfigurations {
+		add(c.Name, c.Signature(), c.Comment)
+	}
+	for _, d := range s.Domains {
+		add(d.Name, d.Signature(), d.Comment)
+		for _, k := range d.Checks {
+			add(d.Name, "constraint "+d.Name+"."+k.Name, k.Comment)
+		}
+	}
+	for _, t := range s.Types {
+		add(t.Name, t.Signature(), t.Comment)
+		columns(t.Name, t.Attributes)
+	}
+	for _, r := range s.Ranges {
+		add(r.Name, r.Signature(), r.Comment)
+	}
+	for _, q := range s.Sequences {
+		add(q.Name, q.Signature(), q.Comment)
+	}
+	return out
+}
+
+// diffComments lists the changes of the comments of the objects both schemas have. A change's
+// Table is the name of the table, view or other object the object is or belongs to, and Object
+// its key (see comments). The comment of an object that comes is part of its addition.
+func diffComments(current, desired *Schema) []Change {
+	cur := map[string]string{}
+	for _, c := range comments(current) {
+		cur[c.key] = c.comment
+	}
+	var out []Change
+	for _, d := range comments(desired) {
+		if c, ok := cur[d.key]; ok && c != d.comment {
+			out = append(out, Change{Kind: ChangeComment, Table: d.table, Object: d.key, From: c, To: d.comment})
+		}
+	}
+	return out
+}

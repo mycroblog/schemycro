@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/mycroblog/schemycro"
@@ -339,6 +338,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectComments(ctx, q, s); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -424,15 +426,14 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// The owner and the comment, quoted by PostgreSQL.
+	// The owner, quoted by PostgreSQL.
 	err = scan(ctx, q, `
-SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner)), c.relacl IS NOT NULL,
-       COALESCE(quote_literal(obj_description(c.oid, 'pg_class')), '')
+SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner)), c.relacl IS NOT NULL
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
-		var name, owner, comment string
+		var name, owner string
 		var acl bool
-		if err := rows.Scan(&name, &owner, &acl, &comment); err != nil {
+		if err := rows.Scan(&name, &owner, &acl); err != nil {
 			return err
 		}
 		v := view(name)
@@ -441,9 +442,6 @@ WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.rel
 		if acl {
 			// The view had privileges other than its owner's default ones: they replace those.
 			v.Restore = append(v.Restore, "REVOKE ALL ON TABLE "+quoted+" FROM PUBLIC, "+owner)
-		}
-		if comment != "" {
-			v.Restore = append(v.Restore, "COMMENT ON "+kinds[name]+" "+quoted+" IS "+comment)
 		}
 		return nil
 	})
@@ -467,12 +465,8 @@ WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY 1, 2,
 			stmt += " WITH GRANT OPTION"
 		}
 		v := view(name)
-		// After the owner and the revocation, before the comment.
-		i := len(v.Restore)
-		if i > 0 && strings.HasPrefix(v.Restore[i-1], "COMMENT ON ") {
-			i--
-		}
-		v.Restore = slices.Insert(v.Restore, i, stmt)
+		// After the owner and the revocation.
+		v.Restore = append(v.Restore, stmt)
 		return nil
 	})
 }

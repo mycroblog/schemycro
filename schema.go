@@ -54,6 +54,8 @@ type Sequence struct {
 	OwnedBy Use
 	// Def is the CREATE SEQUENCE statement that creates it, without its owner.
 	Def string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the sequence, such as "sequence orders_id_seq()".
@@ -78,6 +80,8 @@ type RangeType struct {
 	// Functions lists the signatures of the schema's functions, operator classes, types and
 	// domains it uses. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the range type, such as "range floatrange()".
@@ -93,6 +97,8 @@ type CompositeType struct {
 	// Functions lists the signatures of the schema's types and domains its attributes are of.
 	// Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the type, such as "type point3()".
@@ -113,6 +119,8 @@ type Domain struct {
 	// Functions lists the signatures of the schema's functions its default and checks call, and
 	// of the domain it is based on. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the domain, such as "domain email()".
@@ -126,6 +134,8 @@ type TextSearchDictionary struct {
 	Template, Options string
 	// Def is the CREATE TEXT SEARCH DICTIONARY statement that creates it.
 	Def string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the dictionary, such as "text search dictionary english_stem()".
@@ -143,6 +153,8 @@ type TextSearchConfiguration struct {
 	Mappings []string
 	// Functions lists the signatures of the schema's dictionaries it maps to. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the configuration, such as "text search configuration english()".
@@ -160,6 +172,8 @@ type Operator struct {
 	Def string
 	// Functions lists the signatures of the schema's functions it calls. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the operator, such as "operator ===(integer, integer)".
@@ -176,6 +190,8 @@ type OperatorClass struct {
 	// Functions lists the signatures of the schema's operator family, operators and functions
 	// it uses. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the operator class, such as "operator class abs_ops USING btree()".
@@ -188,6 +204,8 @@ type OperatorFamily struct {
 	Name, Method string
 	// Def is the CREATE OPERATOR FAMILY statement that creates it.
 	Def string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature identifies the operator family, such as "operator family abs_ops USING btree()".
@@ -201,6 +219,8 @@ type Collation struct {
 	// Def is the CREATE COLLATION statement that creates it, written from the catalog: its
 	// provider, locale, rules and whether it is deterministic.
 	Def string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Table returns the table named name, or nil.
@@ -276,6 +296,8 @@ type Table struct {
 	// SQL is SQLite's CREATE TABLE statement as stored in sqlite_schema. It is empty on
 	// PostgreSQL.
 	SQL string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Column returns the column named name, or nil.
@@ -350,6 +372,8 @@ type Column struct {
 	// SQL is, on SQLite, the column definition as written, name included, used to add the
 	// column. It is empty on PostgreSQL.
 	SQL string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // ConstraintKind is the kind of a table constraint.
@@ -381,6 +405,8 @@ type Constraint struct {
 	// Functions lists, on PostgreSQL, the signatures of the schema's functions that a check
 	// calls. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Key identifies the constraint within its table: its name, or, for an unnamed SQLite
@@ -405,6 +431,8 @@ type Index struct {
 	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the index
 	// calls. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // View is a view, with its triggers.
@@ -429,12 +457,14 @@ type View struct {
 	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the view
 	// calls. Diff ignores it.
 	Functions []string
-	// Restore lists, on PostgreSQL, the statements that give the view back its owner, its
-	// privileges and its comment after a plan drops and creates it again. Diff ignores it.
+	// Restore lists, on PostgreSQL, the statements that give the view back its owner and its
+	// privileges after a plan drops and creates it again. Diff ignores it.
 	Restore []string
 	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
 	// It is empty on PostgreSQL.
 	SQL string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Statistics is a PostgreSQL extended statistics object (CREATE STATISTICS) on a table.
@@ -448,6 +478,8 @@ type Statistics struct {
 	// functions its expressions call. Diff ignores them, as Def determines them.
 	Uses      []string
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Rule is a PostgreSQL rule (CREATE RULE) on a table or a view.
@@ -460,6 +492,8 @@ type Rule struct {
 	// calls. Diff ignores them, as Def determines them.
 	Uses      []Use
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // findRule returns the rule of rules named name, or nil.
@@ -491,6 +525,8 @@ type Policy struct {
 	// them, as Def determines them.
 	Uses      []Use
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Trigger returns the trigger of the table named name, or nil.
@@ -527,6 +563,8 @@ type Trigger struct {
 	// Functions lists, on PostgreSQL, the signature of the schema's function the trigger
 	// executes, if it is one of the schema's. Diff ignores it.
 	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // MaterializedView is a PostgreSQL materialized view: a view whose rows are stored, with the
@@ -572,9 +610,11 @@ type Function struct {
 	// Functions lists the signatures of the schema's other functions that a body in standard SQL
 	// calls. Diff ignores it.
 	Functions []string
-	// Restore lists the statements that give the function back its owner, its privileges and its
-	// comment after a plan drops and creates it again. Diff ignores it.
+	// Restore lists the statements that give the function back its owner and its privileges
+	// after a plan drops and creates it again. Diff ignores it.
 	Restore []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
 }
 
 // Signature is the name and the argument types of the function, such as "f(integer, text)".

@@ -46,6 +46,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddRange, schemycro.DropRange, schemycro.ChangeRange,
 		schemycro.AddSequence, schemycro.DropSequence, schemycro.ChangeSequence,
 		schemycro.AddIdentity, schemycro.DropIdentity, schemycro.ChangeIdentity,
+		schemycro.ChangeComment,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {

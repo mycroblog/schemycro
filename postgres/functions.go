@@ -258,17 +258,16 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// The owner and the comment, quoted by PostgreSQL.
+	// The owner, quoted by PostgreSQL.
 	err = scan(ctx, q, `
 SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
        quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-       quote_ident(pg_get_userbyid(p.proowner)), p.proacl IS NOT NULL,
-       COALESCE(quote_literal(obj_description(p.oid, 'pg_proc')), '')
+       quote_ident(pg_get_userbyid(p.proowner)), p.proacl IS NOT NULL
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = $1 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
-		var signature, routine, owner, comment string
+		var signature, routine, owner string
 		var acl bool
-		if err := rows.Scan(&signature, &routine, &owner, &acl, &comment); err != nil {
+		if err := rows.Scan(&signature, &routine, &owner, &acl); err != nil {
 			return err
 		}
 		f := s.Function(signature)
@@ -279,9 +278,6 @@ WHERE n.nspname = $1 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
 		if acl {
 			// The function had privileges other than the default ones: they replace those.
 			f.Restore = append(f.Restore, "REVOKE ALL ON ROUTINE "+routine+" FROM PUBLIC, "+owner)
-		}
-		if comment != "" {
-			f.Restore = append(f.Restore, "COMMENT ON ROUTINE "+routine+" IS "+comment)
 		}
 		return nil
 	})
@@ -310,12 +306,8 @@ WHERE n.nspname = $1 ORDER BY 1, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		if grantable {
 			stmt += " WITH GRANT OPTION"
 		}
-		// After the owner and the revocation, before the comment.
-		i := len(f.Restore)
-		if i > 0 && strings.HasPrefix(f.Restore[i-1], "COMMENT ON ROUTINE ") {
-			i--
-		}
-		f.Restore = slices.Insert(f.Restore, i, stmt)
+		// After the owner and the revocation.
+		f.Restore = append(f.Restore, stmt)
 		return nil
 	})
 }

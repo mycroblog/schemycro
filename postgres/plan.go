@@ -53,7 +53,7 @@ import (
 //  10. the views and the materialized views, and the functions step 6 left, are created or
 //     replaced, each after what it needs;
 //  11. the triggers are created, the rules created or replaced, and the policies created or
-//     altered;
+//     altered; then the objects get their comments (see comments);
 //  12. the collations that go, and those renamed, are dropped.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
@@ -182,6 +182,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, createTriggers...)
 	stmts = append(stmts, createRules...)
 	stmts = append(stmts, createPolicies...)
+	stmts = append(stmts, comments(cur, des, in.drop, stmts)...)
 	stmts = append(stmts, lastColls...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
