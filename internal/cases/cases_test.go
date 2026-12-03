@@ -33,7 +33,7 @@ import (
 )
 
 // allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's table options
-// and column definitions; SQLite all but those of functions.
+// and column definitions; SQLite all but those of materialized views and functions.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -47,13 +47,17 @@ var allKinds = []schemycro.ChangeKind{
 	schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 	schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 	schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
+	schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
 	schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
 	schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 }
 
 var (
 	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
-	postgresOnly = []schemycro.ChangeKind{schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction}
+	postgresOnly = []schemycro.ChangeKind{
+		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
+		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
+	}
 )
 
 // without returns kinds without those of except.

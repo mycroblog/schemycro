@@ -61,8 +61,30 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			}
 		}
 	}
+	for _, m := range des.MaterializedViews {
+		cm := cur.MaterializedView(m.Name)
+		if cm == nil || p.goneViews[m.Name] {
+			continue
+		}
+		for _, i := range cm.Indexes {
+			di := m.Index(i.Name)
+			if di != nil && di.Def == i.Def && di.Unique == i.Unique &&
+				(p.calls(i.Functions, p.goneFns) || p.calls(i.Functions, p.replacedFns)) {
+				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
+				addIdx = append(addIdx, di.Def)
+			}
+		}
+	}
 	for _, c := range changes {
 		dt := des.Table(c.Table)
+		if dt == nil {
+			if p.goneViews[c.Table] {
+				continue // the indexes of a materialized view go and come with it
+			}
+			if m := des.MaterializedView(c.Table); m != nil {
+				dt = &schemycro.Table{Name: m.Name, Indexes: m.Indexes}
+			}
+		}
 		switch c.Kind {
 		case schemycro.DropTable:
 			dropTables = append(dropTables, c.Table)
@@ -147,9 +169,9 @@ func (p *planner) made() map[string]bool {
 	return made
 }
 
-// objects decides which views, functions and triggers the plan drops (to create them again when
-// des has them) and which it replaces. A view or function that changes in a way CREATE OR REPLACE
-// cannot make is dropped. So is, as PostgreSQL refuses to change what it depends on, one that
+// objects decides which views, materialized views, functions and triggers the plan drops (to
+// create them again when des has them) and which it replaces. A view or function that changes in
+// a way CREATE OR REPLACE cannot make is dropped, as is a materialized view that changes. So is, as PostgreSQL refuses to change what it depends on, one that
 // reads a table that goes, a column that goes or changes its type or collation or is a
 // generated column dropped and added again, or a view that goes, or that calls a function that
 // goes.
@@ -170,7 +192,7 @@ func (p *planner) objects() {
 			droppedTable[c.Table] = true
 		case schemycro.DropColumn, schemycro.ChangeColumnType, schemycro.ChangeColumnCollation:
 			block(c.Table, c.Object)
-		case schemycro.DropView:
+		case schemycro.DropView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView:
 			p.goneViews[c.Table] = true
 		case schemycro.ChangeView:
 			if replaceable(p.cur.View(c.Table), p.des.View(c.Table)) {
@@ -218,6 +240,15 @@ func (p *planner) objects() {
 			if !p.goneViews[v.Name] && (reads(v.Uses) || p.calls(v.Functions, p.goneFns)) {
 				p.goneViews[v.Name], more = true, true
 				delete(p.replacedViews, v.Name)
+			}
+		}
+		// A materialized view stores the rows of its query: it is created again, so that they are
+		// computed again, when a function it calls changes its body or a view it reads its query.
+		for _, m := range p.cur.MaterializedViews {
+			stale := p.calls(m.Functions, p.replacedFns) ||
+				slices.ContainsFunc(m.Uses, func(u schemycro.Use) bool { return p.replacedViews[u.Relation] })
+			if !p.goneViews[m.Name] && (reads(m.Uses) || p.calls(m.Functions, p.goneFns) || stale) {
+				p.goneViews[m.Name], more = true, true
 			}
 		}
 		for _, f := range p.cur.Functions {

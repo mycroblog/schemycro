@@ -115,14 +115,20 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 				}
 			}
 		case "index":
+			var i *schemycro.Index
 			if t := s.Table(owner); t != nil {
-				if i := t.Index(object); i != nil {
-					i.Functions = append(i.Functions, signature)
-				}
+				i = t.Index(object)
+			} else if m := s.MaterializedView(owner); m != nil {
+				i = m.Index(object)
+			}
+			if i != nil {
+				i.Functions = append(i.Functions, signature)
 			}
 		case "view":
 			if v := s.View(owner); v != nil {
 				v.Functions = append(v.Functions, signature)
+			} else if m := s.MaterializedView(owner); m != nil {
+				m.Functions = append(m.Functions, signature)
 			}
 		case "function":
 			if f := s.Function(owner); f != nil && owner != signature {

@@ -12,7 +12,7 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's functions and procedures.
+  PostgreSQL's materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -67,6 +67,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   ones go last). Otherwise it is dropped first and created last, as is every view that reads a view so dropped, a table
   that goes, or a column that goes or changes its type or collation; views are dropped and created in dependency
   order. A view created again gets back its owner, the privileges its owner granted, and its comment.
+  A materialized view that changes is dropped and created `WITH DATA`, with its indexes, in the same order as views; so
+  is one whose rows would be stale: one that calls a function whose body changes or reads a view whose query changes.
+  It gets back its owner, privileges and comment too.
   A function or procedure changes with `CREATE OR REPLACE` when it keeps its kind, result type and parameters (names,
   modes and defaults). Otherwise it is dropped and created, as is every function that reads what goes or changes type
   as above, or calls a function so dropped; the defaults, generated columns, checks, indexes and views that call it are
@@ -91,8 +94,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
 a view (`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
-`ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; no dialect reads
-materialized views yet), a trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`), or a function
+`ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a
+trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`), or a function
 or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
@@ -101,10 +104,9 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 
 ## What it does not handle
 
-- **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: materialized views,
-  sequences (`serial` included), identity columns, aggregates and window functions, types of the schema's own
-  (enums, domains, composite and range types), partitioned and foreign tables, and exclusion constraints. On SQLite:
-  virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
+- **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
+  included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
+  and range types), partitioned and foreign tables, and exclusion constraints. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
   functions, are neither read nor refused: create them before applying.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
 - **Data migrations.** A change that rows violate (a new `CHECK`, unique index, or `NOT NULL`) fails, and the whole
