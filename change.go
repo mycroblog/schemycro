@@ -88,6 +88,13 @@ const (
 	DropView ChangeKind = "drop view"
 	// ChangeView changes the query or the options of a view.
 	ChangeView ChangeKind = "change view"
+
+	// AddFunction adds a function or a procedure.
+	AddFunction ChangeKind = "add function"
+	// DropFunction drops a function or a procedure.
+	DropFunction ChangeKind = "drop function"
+	// ChangeFunction changes the definition of a function or a procedure.
+	ChangeFunction ChangeKind = "change function"
 )
 
 var constraintKinds = map[ConstraintKind][3]ChangeKind{
@@ -100,14 +107,16 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 // Change is one difference between the current and the desired schema.
 type Change struct {
 	Kind ChangeKind
-	// Table is the table, or the view, the change is about.
+	// Table is the table or the view the change is about, or the signature of the function
+	// (see Function.Signature).
 	Table string
 	// Object is the column, constraint, or index the change is about: a constraint's name, or
 	// the column of an unnamed SQLite column constraint. It is empty for a change of the table
 	// itself and for an unnamed SQLite table constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
-	// type, a default, an expression, or the definition of a constraint, an index, or a view.
+	// type, a default, an expression, or the definition of a constraint, an index, a view, or a
+	// function.
 	From string
 	To   string
 }
@@ -142,11 +151,25 @@ func SortChanges(changes []Change) {
 }
 
 // Diff lists the changes that turn current into desired, sorted by SortChanges. Tables, views
-// and columns are matched by name, indexes by name, and constraints by Constraint.Key. A table
-// that is added or dropped is one change, without its columns, constraints, or indexes. A view
-// changes when its query or its options do.
+// and columns are matched by name, functions by signature, indexes by name, and constraints by
+// Constraint.Key. A table that is added or dropped is one change, without its columns,
+// constraints, or indexes. A view changes when its query or its options do, and a function when
+// its definition does.
 func Diff(current, desired *Schema) []Change {
 	var out []Change
+	for _, cf := range current.Functions {
+		if desired.Function(cf.Signature()) == nil {
+			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
+		}
+	}
+	for _, df := range desired.Functions {
+		switch cf := current.Function(df.Signature()); {
+		case cf == nil:
+			out = append(out, Change{Kind: AddFunction, Table: df.Signature(), To: df.Def})
+		case cf.Def != df.Def || cf.Procedure != df.Procedure:
+			out = append(out, Change{Kind: ChangeFunction, Table: df.Signature(), From: cf.Def, To: df.Def})
+		}
+	}
 	for _, cv := range current.Views {
 		if desired.View(cv.Name) == nil {
 			out = append(out, Change{Kind: DropView, Table: cv.Name, From: viewDef(cv)})

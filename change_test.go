@@ -26,6 +26,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 		schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 		schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
+		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {
 		want := slices.Contains(destructive, k)
 		if got := (schemycro.Change{Kind: k, Table: "t"}).Destructive(); got != want {
@@ -165,6 +166,35 @@ func TestDiffViews(t *testing.T) {
 		{Kind: schemycro.AddView, Table: "new", To: "SELECT 2"},
 		{Kind: schemycro.ChangeView, Table: "options", From: "SELECT t.a FROM t", To: "SELECT t.a FROM t with (check_option=local)"},
 		{Kind: schemycro.ChangeView, Table: "query", From: "SELECT t.a FROM t", To: "SELECT t.a, t.b FROM t"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+	if again := schemycro.Diff(desired, desired); len(again) != 0 {
+		t.Errorf("Diff of a schema with itself = %v", again)
+	}
+}
+
+func TestDiffFunctions(t *testing.T) {
+	def := func(sig, body string) string { return "CREATE OR REPLACE FUNCTION " + sig + " " + body }
+	current := &schemycro.Schema{Functions: []*schemycro.Function{
+		{Name: "f", Args: "integer", Def: def("f(integer)", "RETURN 1")},
+		{Name: "f", Args: "text", Def: def("f(text)", "RETURN 1")},
+		{Name: "gone", Def: def("gone()", "RETURN 1")},
+		{Name: "p", Args: "integer", Procedure: true, Def: "CREATE OR REPLACE PROCEDURE p(integer) BEGIN ATOMIC END",
+			Uses: []schemycro.Use{{Relation: "t"}}},
+	}}
+	desired := &schemycro.Schema{Functions: []*schemycro.Function{
+		{Name: "f", Args: "integer", Def: def("f(integer)", "RETURN 2")},
+		{Name: "f", Args: "text", Def: def("f(text)", "RETURN 1")},
+		{Name: "f", Args: "bigint", Def: def("f(bigint)", "RETURN 1")},
+		{Name: "p", Args: "integer", Procedure: true, Def: "CREATE OR REPLACE PROCEDURE p(integer) BEGIN ATOMIC END"},
+	}}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{
+		{Kind: schemycro.AddFunction, Table: "f(bigint)", To: def("f(bigint)", "RETURN 1")},
+		{Kind: schemycro.ChangeFunction, Table: "f(integer)", From: def("f(integer)", "RETURN 1"), To: def("f(integer)", "RETURN 2")},
+		{Kind: schemycro.DropFunction, Table: "gone()", From: def("gone()", "RETURN 1")},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Diff:\n got %v\nwant %v", got, want)
