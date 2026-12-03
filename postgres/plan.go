@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -23,7 +24,8 @@ import (
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
 //     dropped;
-//  3. the domains the plan keeps drop the defaults, NOT NULL and checks that change (see
+//  3. the sequences lose the owners that change or whose sequence goes (see owners); the
+//     domains the plan keeps drop the defaults, NOT NULL and checks that change (see
 //     alterDomains), and the composite types drop and add attributes (see alterTypes); what
 //     calls a function that the plan drops is removed: defaults, generated
 //     columns and checks, and the columns of a domain the plan drops are cast to its base type,
@@ -41,7 +43,7 @@ import (
 //  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
 //     stored generated columns and the checks that call a function whose body changed are
 //     computed and checked again; then the domains set and add their defaults, NOT NULL and
-//     checks;
+//     checks, and the sequences take the owners that change;
 //  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
 //     one ALTER TABLE for its options and those of its columns, its replica identity and its
 //     row-level security, and
@@ -67,6 +69,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		cur: pc, des: pd, changes: schemycro.Diff(pc, pd),
 		standIns: in, inPlace: alterTextSearch(cur, des), pseudo: map[string]*schemycro.Function{},
 	}
+	maps.Copy(p.inPlace, alterSequences(cur, des))
 	for _, f := range slices.Concat(pd.Functions, pc.Functions) {
 		if _, ok := in.drop[f.Signature()]; ok {
 			p.pseudo[f.Signature()] = f
@@ -145,6 +148,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, dropIdx...)
 	firstDomains, lastDomains := p.alterDomains()
 	firstTypes, lastTypes := p.alterTypes()
+	firstOwners, lastOwners := p.owners()
+	stmts = append(stmts, firstOwners...)
 	stmts = append(stmts, firstDomains...)
 	stmts = append(stmts, firstTypes...)
 	for _, t := range cur.Tables {
@@ -166,6 +171,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	stmts = append(stmts, lastDomains...)
+	stmts = append(stmts, lastOwners...)
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.options(stmts)...)
 	stmts = append(stmts, createStatistics...)

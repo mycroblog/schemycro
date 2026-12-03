@@ -12,9 +12,9 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's domains, composite and range types, collations, operators, operator classes and families, text search
-  dictionaries and configurations, exclusion constraints, extended statistics, row-level security and policies, rules,
-  table and column options, materialized views, functions and procedures.
+  PostgreSQL's sequences (`serial` included), domains, composite and range types, collations, operators, operator
+  classes and families, text search dictionaries and configurations, exclusion constraints, extended statistics,
+  row-level security and policies, rules, table and column options, materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -110,7 +110,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   An attribute added to such a type cannot be of a type the plan creates: that plan fails and rolls back. PostgreSQL
   cannot change a range type, so one that changes is dropped and created again, with what uses it; the columns that
   hold it, themselves, as its multirange type or through other types and domains, are cast to text and back around
-  it, and the indexes and constraints on them dropped and created again.
+  it, and the indexes and constraints on them dropped and created again. A sequence changes its options in place
+  (`ALTER SEQUENCE`), which keeps its current value; it is created before the defaults that call `nextval` on it and
+  dropped after them, and takes its owner (`OWNED BY`) once the owning column exists, after losing one that goes.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -136,11 +138,12 @@ family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a text sear
 `DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`,
 `DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck`; PostgreSQL only), a composite type
 (`AddType`, `DropType`, `AddTypeAttribute`, `DropTypeAttribute`, `ChangeTypeAttribute`; PostgreSQL only), a range
-type (`AddRange`, `DropRange`, `ChangeRange`; PostgreSQL only), a view (`AddView`, `DropView`, `ChangeView`), a
-materialized view (`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which computes its rows
-again; its indexes have the index kinds; PostgreSQL only), a trigger on a table or a view (`AddTrigger`, `DropTrigger`,
-`ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a function or procedure
-(`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
+type (`AddRange`, `DropRange`, `ChangeRange`; PostgreSQL only), a sequence (`AddSequence`, `DropSequence`,
+`ChangeSequence`; PostgreSQL only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view
+(`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which computes its rows again; its indexes
+have the index kinds; PostgreSQL only), a trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`,
+and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a function or procedure (`AddFunction`,
+`DropFunction`, `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or
@@ -152,12 +155,12 @@ attribute of a composite type (`ChangeTypeAttribute`) or the definition of a ran
 
 ## What it does not handle
 
-- **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
-  included), identity columns, aggregates and window functions, types of the schema's own other than domains, composite
-  and range types (enums, and others), range types with a canonical function, partitioned, foreign and inheriting
-  tables, members of an operator family outside its classes (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and
-  templates, conversions, and non-default storage, compression, statistics targets and options of the columns of
-  materialized views. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`.
+- **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: identity columns, aggregates
+  and window functions, types of the schema's own other than domains, composite and range types (enums, and others),
+  range types with a canonical function, partitioned, foreign and inheriting tables, members of an operator family
+  outside its classes (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and templates, conversions, and non-default
+  storage, compression, statistics targets and options of the columns of materialized views. On SQLite: virtual tables.
+  `Inspect` and `Desired` refuse them with an `UnsupportedError`.
   Extensions, and the tables, views, sequences, functions and types they own, are neither read nor refused: create
   them before applying. A view that reads an extension's table is planned like one reading a table of another schema.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.

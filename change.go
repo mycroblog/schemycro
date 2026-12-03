@@ -213,6 +213,13 @@ const (
 	// and casts the values of its columns to text and back, which can fail.
 	ChangeRange ChangeKind = "change range"
 
+	// AddSequence adds a sequence.
+	AddSequence ChangeKind = "add sequence"
+	// DropSequence drops a sequence.
+	DropSequence ChangeKind = "drop sequence"
+	// ChangeSequence changes the options or the owner of a sequence; its current value is kept.
+	ChangeSequence ChangeKind = "change sequence"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -250,7 +257,7 @@ type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
-	// domain, of the composite type, of the range type, of the text search dictionary or configuration, or that of the operator, class or
+	// domain, of the composite type, of the range type, of the sequence, of the text search dictionary or configuration, or that of the operator, class or
 	// family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
@@ -310,6 +317,7 @@ func Diff(current, desired *Schema) []Change {
 	out = append(out, diffDomains(current.Domains, desired.Domains)...)
 	out = append(out, diffTypes(current.Types, desired.Types)...)
 	out = append(out, diffRanges(current.Ranges, desired.Ranges)...)
+	out = append(out, diffSequences(current.Sequences, desired.Sequences)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -652,6 +660,40 @@ func diffTextSearch(current, desired *Schema) []Change {
 		dictionaries(current), dictionaries(desired))
 	return append(out, diff([3]ChangeKind{AddTextSearchConfiguration, DropTextSearchConfiguration, ChangeTextSearchConfiguration},
 		configurations(current), configurations(desired))...)
+}
+
+// diffSequences lists the changes between the sequences of the schemas. A change's Table is the
+// sequence's name.
+func diffSequences(current, desired []*Sequence) []Change {
+	find := func(ss []*Sequence, name string) *Sequence {
+		for _, s := range ss {
+			if s.Name == name {
+				return s
+			}
+		}
+		return nil
+	}
+	def := func(s *Sequence) string {
+		if s.OwnedBy.Relation == "" {
+			return s.Def
+		}
+		return s.Def + " OWNED BY " + s.OwnedBy.Relation + "." + s.OwnedBy.Column
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropSequence, Table: c.Name, From: def(c)})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddSequence, Table: d.Name, To: def(d)})
+		case def(c) != def(d):
+			out = append(out, Change{Kind: ChangeSequence, Table: d.Name, From: def(c), To: def(d)})
+		}
+	}
+	return out
 }
 
 // diffRanges lists the changes between the range types of the schemas. A change's Table is the
