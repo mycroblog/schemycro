@@ -55,7 +55,14 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := planner{cur: cur, des: des, changes: schemycro.Diff(cur, des)}
+	drop := map[string]string{}
+	pc, pd := withOperators(cur, drop), withOperators(des, drop)
+	p := planner{cur: pc, des: pd, changes: schemycro.Diff(pc, pd), drop: drop, pseudo: map[string]*schemycro.Function{}}
+	for _, f := range slices.Concat(pd.Functions, pc.Functions) {
+		if _, ok := drop[f.Signature()]; ok {
+			p.pseudo[f.Signature()] = f
+		}
+	}
 	p.objects()
 	p.lateFunctions()
 	p.tables()
@@ -174,6 +181,11 @@ type planner struct {
 	gonePolicies map[string]bool
 	// goneRules are the rules the plan drops, by triggerKey, to create again if des has them.
 	goneRules map[string]bool
+	// pseudo are the functions withOperators adds for the operators, operator classes and
+	// families, by signature, those of cur over those of des, and drop the statements that drop
+	// them.
+	pseudo map[string]*schemycro.Function
+	drop   map[string]string
 	// lateFns are the functions created with the views rather than before the tables' actions,
 	// and earlyFns those dropped with the views rather than with the tables (see
 	// lateFunctions).
@@ -190,9 +202,12 @@ type planner struct {
 	added map[string]map[string]bool
 }
 
-// calls reports whether one of the signatures is in set.
+// calls reports whether one of the signatures is in set, or stands for an operator, operator
+// class or family (see withOperators) that uses one in set.
 func (p *planner) calls(signatures []string, set map[string]bool) bool {
-	return slices.ContainsFunc(signatures, func(s string) bool { return set[s] })
+	return slices.ContainsFunc(signatures, func(s string) bool {
+		return set[s] || p.pseudo[s] != nil && p.calls(p.pseudo[s].Functions, set)
+	})
 }
 
 // made returns the signatures of the functions the plan creates or replaces.
@@ -422,7 +437,7 @@ func (p *planner) drops(tables []string) []string {
 		if n := nodes[i]; n.table != "" {
 			out = append(out, "DROP TABLE "+quoteIdent(n.table))
 		} else {
-			out = append(out, dropRoutine(n.fn))
+			out = append(out, p.dropRoutine(n.fn))
 		}
 	}
 	for i := range nodes {
@@ -753,8 +768,12 @@ func columnDef(c *schemycro.Column) string {
 	return b.String()
 }
 
-// dropRoutine returns the statement that drops the function or procedure f.
-func dropRoutine(f *schemycro.Function) string {
+// dropRoutine returns the statement that drops the function or procedure f, or the operator,
+// operator class or family that f stands for (see withOperators).
+func (p *planner) dropRoutine(f *schemycro.Function) string {
+	if stmt, ok := p.drop[f.Signature()]; ok {
+		return stmt
+	}
 	return "DROP ROUTINE " + quoteIdent(f.Name) + "(" + f.Args + ")"
 }
 
