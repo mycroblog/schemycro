@@ -2,7 +2,8 @@ name: PR title
 
 # A squash merge makes the pull request title the subject of the commit on main, and the
 # release notes group commits by its type. The title must follow Conventional Commits and name
-# its issue (AGENTS.md): <type>[(<scope>)][!]: <description> (#<issue>).
+# its issue (AGENTS.md): <type>[(<scope>)][!]: <description> (#<issue>). Dependabot cannot name
+# an issue, so its pull requests need only the type.
 
 on:
   pull_request:
@@ -17,9 +18,14 @@ jobs:
       - name: Check the title
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert)(\([a-z0-9/._-]+\))?!?: [^ ].* \(#[0-9]+\)$'
-          if [[ ! $TITLE =~ $pattern ]]; then
+          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert)(\([a-z0-9/._-]+\))?!?: [^ ].*'
+          issue=' \(#[0-9]+\)$'
+          if [[ $AUTHOR == "dependabot[bot]" ]]; then
+            issue='$'
+          fi
+          if [[ ! $TITLE =~ $pattern$issue ]]; then
             echo "::error::The title must read '<type>[(<scope>)][!]: <description> (#<issue>)', with a type among feat, fix, perf, refactor, docs, test, ci, build, chore, revert: $TITLE"
             exit 1
           fi
