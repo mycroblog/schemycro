@@ -11,7 +11,7 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   databases back: PostgreSQL's catalog in canonical form, and SQLite's stored `CREATE` statements, normalized and
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
-  foreign keys, defaults, collations, generated columns, views, SQLite's `STRICT`, `WITHOUT ROWID` and triggers, and
+  foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
   PostgreSQL's functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
@@ -73,7 +73,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   removed before and put back after. When a body changes in place, the stored generated columns, the indexes and the
   checks that call the function are computed and checked again, as PostgreSQL does not. A function created again gets
   back its owner, the privileges its owner granted, and its comment. PostgreSQL checks a PL/pgSQL body only when it
-  runs: a plan can create one that fails then.
+  runs: a plan can create one that fails then. A trigger that changes is dropped and created; so is one whose view is
+  dropped, that uses a column that goes or changes its type or collation, or whose `WHEN` clause calls a function so
+  dropped. Triggers are dropped first and created last.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -89,7 +91,7 @@ err = d.Apply(ctx, conn, plan) // one transaction
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
 a view (`AddView`, `DropView`, `ChangeView`), a trigger on a table or a view (`AddTrigger`, `DropTrigger`,
-`ChangeTrigger`; SQLite only), or a function or procedure (`AddFunction`, `DropFunction`,
+`ChangeTrigger`), or a function or procedure (`AddFunction`, `DropFunction`,
 `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
@@ -99,7 +101,7 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 ## What it does not handle
 
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: materialized views,
-  sequences (`serial` included), identity columns, triggers, aggregates and window functions, types of the schema's own
+  sequences (`serial` included), identity columns, aggregates and window functions, types of the schema's own
   (enums, domains, composite and range types), partitioned and foreign tables, and exclusion constraints. On SQLite:
   virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`. Extensions, and their
   functions, are neither read nor refused: create them before applying.
@@ -109,7 +111,8 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 - **Column order.** Columns are compared by name. A column added to an existing table goes last, whatever its place in
   the desired schema.
 - **Comments, ownership, privileges, and storage parameters** are not compared. A view created again keeps those of
-  the view itself, but not the comments and defaults of its columns.
+  the view itself, but not the comments and defaults of its columns. A PostgreSQL trigger created again is enabled and
+  has no comment.
 - **Views and functions of other schemas** that use the managed tables or functions are not dropped around a change:
   PostgreSQL then refuses the change, and the plan rolls back. Nor does the plan know what a PL/pgSQL body or a body
   given as a string reads or calls.

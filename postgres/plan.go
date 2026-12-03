@@ -12,7 +12,8 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  0. the views that go, or that the plan drops to create again, are dropped (see objects);
+//  0. the triggers, then the views, that go, or that the plan drops to create again, are dropped
+//     (see objects);
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
@@ -31,7 +32,8 @@ import (
 //     computed and checked again;
 //  8. the new and changed indexes are created, and those step 2 dropped;
 //  9. the foreign keys are added, one ALTER TABLE per table;
-//  10. the views are created or replaced.
+//  10. the views are created or replaced;
+//  11. the triggers are created.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
@@ -78,7 +80,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	dropViews, createViews := p.views()
-	stmts := dropViews
+	dropTriggers, createTriggers := p.triggers()
+	stmts := slices.Concat(dropTriggers, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	for _, t := range cur.Tables {
@@ -101,6 +104,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
+	stmts = append(stmts, createTriggers...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
 
@@ -114,6 +118,9 @@ type planner struct {
 	// functions, by signature.
 	goneViews, replacedViews map[string]bool
 	goneFns, replacedFns     map[string]bool
+	// goneTriggers are the triggers the plan drops, by triggerKey, to create again if des has
+	// them.
+	goneTriggers map[string]bool
 
 	// pre holds the actions of step 3 by table, alter those of steps 5 and 7, and post the
 	// tables whose actions wait for step 7.
@@ -140,8 +147,8 @@ func (p *planner) made() map[string]bool {
 	return made
 }
 
-// objects decides which views and functions the plan drops (to create them again when des has
-// them) and which it replaces. A view or function that changes in a way CREATE OR REPLACE
+// objects decides which views, functions and triggers the plan drops (to create them again when
+// des has them) and which it replaces. A view or function that changes in a way CREATE OR REPLACE
 // cannot make is dropped. So is, as PostgreSQL refuses to change what it depends on, one that
 // reads a table that goes, a column that goes or changes its type or collation or is a
 // generated column dropped and added again, or a view that goes, or that calls a function that
@@ -221,6 +228,7 @@ func (p *planner) objects() {
 			}
 		}
 	}
+	p.decideTriggers(droppedTable, blocked)
 }
 
 // tables decides the actions on each table that stays: those that remove what calls a function
