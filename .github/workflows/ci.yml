@@ -73,3 +73,29 @@ jobs:
         run: go test -count=1 -v -timeout 55m -run '^TestHistory' ./internal/history/
         env:
           SCHEMYCRO_MY_REPO: ${{ runner.temp }}/my
+
+  # The GitHub Release of a version tag, created once the checks above pass on the tag: only a
+  # tag that passed both checks of ADR-0023 §2 of mycroblog/my is released. The notes are the
+  # commits since the previous version tag, grouped by type (.github/release-notes.sh); a
+  # maintainer may edit them afterwards.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test, history]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          .github/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+          prerelease=()
+          if [[ $TAG == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
