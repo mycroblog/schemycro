@@ -202,7 +202,6 @@ func TestUnsupported(t *testing.T) {
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
 		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
-		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
@@ -668,6 +667,41 @@ func TestDomainChangesInPlace(t *testing.T) {
 	}
 	if err := d.Apply(ctx, c, p); err != nil {
 		t.Fatalf("Apply: %v", err)
+	}
+}
+
+func TestCompositeTypeRowsAreKept(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := func(pt string) string {
+		return "CREATE TYPE pt AS (" + pt + `); CREATE TYPE bounds AS (lo pt, hi pt);
+CREATE TABLE t (p pt, ps pt[], b bounds)`
+	}
+	name := schema(t, c, ddl("x integer, y integer, label text"))
+	exec(t, c, "SET search_path TO "+name+"; INSERT INTO t VALUES (ROW(1, 2, 'a'), ARRAY[ROW(3, 4, 'b')::pt], "+
+		"ROW(ROW(5, 6, 'c')::pt, ROW(7, 8, 'd')::pt)::bounds); RESET search_path")
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), ddl("x bigint, y integer, z integer"))
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var row string
+	if err := c.QueryRowContext(ctx, "SELECT p::text || ' ' || ps::text || ' ' || b::text FROM "+name+".t").Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if want := `(1,2,) {"(3,4,)"} ("(5,6,)","(7,8,)")`; row != want {
+		t.Errorf("the row is %s, want %s", row, want)
 	}
 }
 

@@ -24,9 +24,11 @@ import (
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
 //     dropped;
 //  3. the domains the plan keeps drop the defaults, NOT NULL and checks that change (see
-//     alterDomains); what calls a function that the plan drops is removed: defaults, generated
+//     alterDomains), and the composite types drop and add attributes (see alterTypes); what
+//     calls a function that the plan drops is removed: defaults, generated
 //     columns and checks, and the columns of a domain the plan drops are cast to its base type,
-//     one ALTER TABLE per table;
+//     and those of a composite type it drops or changes the type of an attribute of, to text
+//     (see cast), one ALTER TABLE per table;
 //  4. the tables and the other functions that go, or that the plan drops to create again, are
 //     dropped, dependents first;
 //  5. each table that stays and calls no function that the plan creates or changes gets one
@@ -34,7 +36,8 @@ import (
 //     type change casts the values with USING), add columns, add constraints;
 //  6. the new tables are created, with their constraints other than foreign keys, and the
 //     functions are created or replaced, each after what it needs, except those that read a view
-//     the plan creates or replaces;
+//     the plan creates or replaces; then the composite types change the types of attributes, and
+//     add the others;
 //  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
 //     stored generated columns and the checks that call a function whose body changed are
 //     computed and checked again; then the domains set and add their defaults, NOT NULL and
@@ -141,7 +144,9 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	firstDomains, lastDomains := p.alterDomains()
+	firstTypes, lastTypes := p.alterTypes()
 	stmts = append(stmts, firstDomains...)
+	stmts = append(stmts, firstTypes...)
 	for _, t := range cur.Tables {
 		if a := p.pre[t.Name]; len(a) > 0 {
 			stmts = append(stmts, alterStmt(t.Name, a))
@@ -154,6 +159,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	stmts = append(stmts, p.creates()...)
+	stmts = append(stmts, lastTypes...)
 	for _, t := range des.Tables {
 		if a := p.alter[t.Name]; len(a) > 0 && p.post[t.Name] {
 			stmts = append(stmts, alterStmt(t.Name, a))
@@ -252,7 +258,8 @@ func (p *planner) objects() {
 		switch c.Kind {
 		case schemycro.DropTable:
 			droppedTable[c.Table] = true
-		case schemycro.DropColumn, schemycro.ChangeColumnType, schemycro.ChangeColumnCollation:
+		case schemycro.DropColumn, schemycro.ChangeColumnType, schemycro.ChangeColumnCollation,
+			schemycro.DropTypeAttribute, schemycro.ChangeTypeAttribute:
 			block(c.Table, c.Object)
 		case schemycro.DropView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView:
 			p.goneViews[c.Table] = true
@@ -298,10 +305,11 @@ func (p *planner) objects() {
 				}
 			}
 		}
-		// A column of a domain the plan drops is cast to its base type around it.
+		// A column of a domain the plan drops is cast to its base type around it, and one of a
+		// composite type the plan drops or changes the type of an attribute of, to text.
 		for _, ct := range p.cur.Tables {
 			for _, c := range ct.Columns {
-				if d, _ := domainOf(p.cur, c.Type); d != nil && p.goneFns[d.Signature()] && !blocked[ct.Name][c.Name] {
+				if _, ok := p.cast(c); ok && !blocked[ct.Name][c.Name] {
 					block(ct.Name, c.Name)
 					more = true
 				}
@@ -364,10 +372,10 @@ func (p *planner) tables() {
 				}
 				dropCols = append(dropCols, "DROP COLUMN "+quoteIdent(c.Name))
 				dropped = true
-			case p.castsDomain(c):
-				// The column holds its domain's base type while the plan drops the domain, and
-				// gets the domain back with the other actions.
-				_, base := domainOf(p.cur, c.Type)
+			case p.castsType(c):
+				// The column holds its domain's base type, or text, while the plan drops the
+				// domain or changes the type, and gets the type back with the other actions.
+				base, _ := p.cast(c)
 				k := *c
 				if c.Default != "" {
 					dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP DEFAULT")
@@ -424,10 +432,29 @@ func (p *planner) tables() {
 	}
 }
 
-// castsDomain reports whether c, a column of cur, holds a domain that the plan drops.
-func (p *planner) castsDomain(c *schemycro.Column) bool {
-	d, _ := domainOf(p.cur, c.Type)
-	return d != nil && p.goneFns[d.Signature()]
+// castsType reports whether c, a column of cur, is cast around a change of its type (see cast).
+func (p *planner) castsType(c *schemycro.Column) bool {
+	_, ok := p.cast(c)
+	return ok
+}
+
+// cast returns the type that c, a column of cur, holds while the plan drops its domain (the
+// domain's base type), or drops a composite type it holds, itself or through other types, or
+// changes the type of an attribute of one (text), and true; or false.
+func (p *planner) cast(c *schemycro.Column) (string, bool) {
+	if d, base := domainOf(p.cur, c.Type); d != nil && p.goneFns[d.Signature()] {
+		return base, true
+	}
+	retyped := map[string]bool{}
+	for _, t := range p.cur.Types {
+		if p.retyped(t) {
+			retyped[t.Signature()] = true
+		}
+	}
+	if p.calls(c.Functions, retyped) {
+		return "text", true
+	}
+	return "", false
 }
 
 // drops returns the statements that drop the tables (by name) and the functions that go, each

@@ -12,7 +12,7 @@ import (
 )
 
 func TestDestructive(t *testing.T) {
-	destructive := []schemycro.ChangeKind{schemycro.DropTable, schemycro.DropColumn}
+	destructive := []schemycro.ChangeKind{schemycro.DropTable, schemycro.DropColumn, schemycro.DropTypeAttribute}
 	for _, k := range []schemycro.ChangeKind{
 		schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 		schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -41,6 +41,8 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddDomain, schemycro.DropDomain, schemycro.ChangeDomainType, schemycro.ChangeDomainCollation,
 		schemycro.ChangeDomainDefault, schemycro.SetDomainNotNull, schemycro.DropDomainNotNull,
 		schemycro.AddDomainCheck, schemycro.DropDomainCheck, schemycro.ChangeDomainCheck,
+		schemycro.AddType, schemycro.DropType, schemycro.AddTypeAttribute, schemycro.DropTypeAttribute,
+		schemycro.ChangeTypeAttribute,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {

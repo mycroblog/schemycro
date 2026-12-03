@@ -192,6 +192,19 @@ const (
 	// break it.
 	ChangeDomainCheck ChangeKind = "change domain check"
 
+	// AddType adds a composite type.
+	AddType ChangeKind = "add type"
+	// DropType drops a composite type.
+	DropType ChangeKind = "drop type"
+	// AddTypeAttribute adds an attribute to a composite type; the values of its columns get it
+	// null.
+	AddTypeAttribute ChangeKind = "add type attribute"
+	// DropTypeAttribute drops an attribute of a composite type, and its values in its columns.
+	DropTypeAttribute ChangeKind = "drop type attribute"
+	// ChangeTypeAttribute changes the type or the collation of an attribute of a composite type;
+	// the values of its columns are cast, which can fail.
+	ChangeTypeAttribute ChangeKind = "change type attribute"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -229,7 +242,7 @@ type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
-	// domain, of the text search dictionary or configuration, or that of the operator, class or
+	// domain, of the composite type, of the text search dictionary or configuration, or that of the operator, class or
 	// family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
@@ -256,8 +269,11 @@ func (c Change) String() string {
 	return s
 }
 
-// Destructive reports whether the change loses data by itself: it drops a table or a column.
-func (c Change) Destructive() bool { return c.Kind == DropTable || c.Kind == DropColumn }
+// Destructive reports whether the change loses data by itself: it drops a table, a column, or
+// an attribute of a composite type.
+func (c Change) Destructive() bool {
+	return c.Kind == DropTable || c.Kind == DropColumn || c.Kind == DropTypeAttribute
+}
 
 // SortChanges sorts changes by table, then by object, then by kind, from, and to, so that a
 // diff lists them in the same order whatever the order of the catalog.
@@ -284,6 +300,7 @@ func Diff(current, desired *Schema) []Change {
 	out = append(out, diffOperators(current, desired)...)
 	out = append(out, diffTextSearch(current, desired)...)
 	out = append(out, diffDomains(current.Domains, desired.Domains)...)
+	out = append(out, diffTypes(current.Types, desired.Types)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -626,6 +643,54 @@ func diffTextSearch(current, desired *Schema) []Change {
 		dictionaries(current), dictionaries(desired))
 	return append(out, diff([3]ChangeKind{AddTextSearchConfiguration, DropTextSearchConfiguration, ChangeTextSearchConfiguration},
 		configurations(current), configurations(desired))...)
+}
+
+// diffTypes lists the changes between the composite types of the schemas. A change's Table is the
+// type's name, and Object the attribute's. The order of the attributes is not compared.
+func diffTypes(current, desired []*CompositeType) []Change {
+	find := func(ts []*CompositeType, name string) *CompositeType {
+		for _, t := range ts {
+			if t.Name == name {
+				return t
+			}
+		}
+		return nil
+	}
+	attribute := func(a *Column) string {
+		if a.Collation == "" {
+			return a.Type
+		}
+		return a.Type + " collate " + a.Collation
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropType, Table: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		c := find(current, d.Name)
+		if c == nil {
+			out = append(out, Change{Kind: AddType, Table: d.Name, To: d.Def})
+			continue
+		}
+		cur := &Table{Columns: c.Attributes}
+		des := &Table{Columns: d.Attributes}
+		for _, a := range c.Attributes {
+			if des.Column(a.Name) == nil {
+				out = append(out, Change{Kind: DropTypeAttribute, Table: d.Name, Object: a.Name, From: attribute(a)})
+			}
+		}
+		for _, a := range d.Attributes {
+			switch ca := cur.Column(a.Name); {
+			case ca == nil:
+				out = append(out, Change{Kind: AddTypeAttribute, Table: d.Name, Object: a.Name, To: attribute(a)})
+			case attribute(ca) != attribute(a):
+				out = append(out, Change{Kind: ChangeTypeAttribute, Table: d.Name, Object: a.Name, From: attribute(ca), To: attribute(a)})
+			}
+		}
+	}
+	return out
 }
 
 // diffDomains lists the changes between the domains of the schemas. A change's Table is the
