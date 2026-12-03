@@ -1,0 +1,3 @@
+-- SPDX-License-Identifier: MIT
+CREATE TABLE t (id TEXT PRIMARY KEY);
+CREATE TABLE r (id TEXT PRIMARY KEY);

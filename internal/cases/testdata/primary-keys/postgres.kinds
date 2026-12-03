@@ -1,0 +1,5 @@
+add primary key
+drop primary key
+change primary key
+set column not null
+drop column not null

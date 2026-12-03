@@ -1,0 +1,2 @@
+-- SPDX-License-Identifier: MIT
+CREATE TABLE t (id TEXT PRIMARY KEY, a INTEGER DEFAULT 2, b TEXT DEFAULT (lower('Y')), c TEXT);

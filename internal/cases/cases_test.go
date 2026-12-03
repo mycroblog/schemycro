@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: MIT
+
+// Package cases_test runs the corpus of testdata on both dialects: one directory per case,
+// holding for each dialect it applies to <dialect>.from.sql, <dialect>.to.sql, optionally
+// <dialect>.rows.sql (rows inserted after from), and <dialect>.kinds (the kinds of change the
+// plan makes, one per line). For each, it applies from on an empty database, inserts the rows,
+// plans and applies to, and checks that the catalog equals to applied from empty and that a
+// second diff is empty. It fails if a kind of change that a dialect produces appears in no case.
+//
+// PostgreSQL runs when SCHEMYCRO_PG_URL is set.
+package cases_test
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "modernc.org/sqlite"
+
+	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/postgres"
+	"github.com/mycroblog/schemycro/sqlite"
+)
+
+// allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's table options
+// and column definitions.
+var allKinds = []schemycro.ChangeKind{
+	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
+	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
+	schemycro.ChangeColumnType, schemycro.SetColumnNotNull, schemycro.DropColumnNotNull,
+	schemycro.ChangeColumnDefault, schemycro.ChangeColumnCollation, schemycro.ChangeColumnGenerated,
+	schemycro.ChangeColumn,
+	schemycro.AddPrimaryKey, schemycro.DropPrimaryKey, schemycro.ChangePrimaryKey,
+	schemycro.AddUnique, schemycro.DropUnique, schemycro.ChangeUnique,
+	schemycro.AddCheck, schemycro.DropCheck, schemycro.ChangeCheck,
+	schemycro.AddForeignKey, schemycro.DropForeignKey, schemycro.ChangeForeignKey,
+	schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
+	schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
+}
+
+var sqliteOnly = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
+
+type testCase struct {
+	name             string
+	from, to, rows   string
+	kinds            []schemycro.ChangeKind
+	fromFile, toFile string
+}
+
+// load reads the cases of dialect.
+func load(t *testing.T, dialect string) []testCase {
+	t.Helper()
+	testdata := os.DirFS("testdata")
+	dirs, err := fs.ReadDir(testdata, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) string {
+		b, err := fs.ReadFile(testdata, path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	var out []testCase
+	for _, d := range dirs {
+		dir := d.Name()
+		c := testCase{
+			name:     d.Name(),
+			fromFile: path.Join(dir, dialect+".from.sql"),
+			toFile:   path.Join(dir, dialect+".to.sql"),
+		}
+		c.from, c.to = read(c.fromFile), read(c.toFile)
+		if c.to == "" {
+			continue
+		}
+		c.rows = read(path.Join(dir, dialect+".rows.sql"))
+		for _, k := range strings.Split(read(path.Join(dir, dialect+".kinds")), "\n") {
+			if k = strings.TrimSpace(k); k != "" {
+				c.kinds = append(c.kinds, schemycro.ChangeKind(k))
+			}
+		}
+		if len(c.kinds) == 0 {
+			t.Fatalf("%s: no %s.kinds", dir, dialect)
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// coverage fails the test if a kind of change that the dialect produces appears in no case.
+func coverage(t *testing.T, cases []testCase, produced []schemycro.ChangeKind) {
+	t.Helper()
+	for _, k := range produced {
+		if !slices.ContainsFunc(cases, func(c testCase) bool { return slices.Contains(c.kinds, k) }) {
+			t.Errorf("no case produces %q", k)
+		}
+	}
+}
+
+// databases holds what one case needs: the target, which holds from and the rows; the fresh
+// database, which holds to; and the scratch connection for Desired.
+type databases struct {
+	d, freshDialect    schemycro.Dialect
+	target, fresh, dev *sql.Conn
+}
+
+func (c testCase) run(t *testing.T, db databases) {
+	t.Helper()
+	ctx := t.Context()
+	des, err := db.d.Desired(ctx, db.dev, c.to)
+	if err != nil {
+		t.Fatalf("desired %s: %v", c.toFile, err)
+	}
+	cur, err := db.d.Inspect(ctx, db.target)
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	p, err := db.d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	t.Logf("plan:\n%s", strings.Join(p.Statements, ";\n"))
+	var kinds []schemycro.ChangeKind
+	for _, ch := range p.Changes {
+		if !slices.Contains(kinds, ch.Kind) {
+			kinds = append(kinds, ch.Kind)
+		}
+	}
+	want := slices.Clone(c.kinds)
+	slices.Sort(kinds)
+	slices.Sort(want)
+	if !slices.Equal(kinds, want) {
+		t.Errorf("kinds of change %q, want %q; changes:\n%s", kinds, want, lines(p.Changes))
+	}
+	if err := db.d.Apply(ctx, db.target, p); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	after, err := db.d.Inspect(ctx, db.target)
+	if err != nil {
+		t.Fatalf("inspect after: %v", err)
+	}
+	fresh, err := db.freshDialect.Inspect(ctx, db.fresh)
+	if err != nil {
+		t.Fatalf("inspect fresh: %v", err)
+	}
+	if diff := schemycro.Diff(after, fresh); len(diff) > 0 {
+		t.Errorf("the catalog differs from %s applied from empty:\n%s", c.toFile, lines(diff))
+	}
+	if again := db.d.Diff(after, des); len(again) > 0 {
+		t.Errorf("the second diff is not empty:\n%s", lines(again))
+	}
+}
+
+func lines(cs []schemycro.Change) string {
+	var b strings.Builder
+	for _, c := range cs {
+		b.WriteString("  " + c.String() + "\n")
+	}
+	return b.String()
+}
+
+func TestSQLite(t *testing.T) {
+	cases := load(t, "sqlite")
+	coverage(t, cases, allKinds)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			open := func(ddl string) *sql.Conn {
+				db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
+				if err != nil {
+					t.Fatal(err)
+				}
+				db.SetMaxOpenConns(1)
+				t.Cleanup(func() { _ = db.Close() })
+				conn, err := db.Conn(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				if _, err := conn.ExecContext(t.Context(), ddl); err != nil {
+					t.Fatal(err)
+				}
+				return conn
+			}
+			d := sqlite.New()
+			c.run(t, databases{
+				d: d, freshDialect: d,
+				target: open(c.from + "\n" + c.rows), fresh: open(c.to), dev: open(""),
+			})
+		})
+	}
+}
+
+func TestPostgres(t *testing.T) {
+	cases := load(t, "postgres")
+	var produced []schemycro.ChangeKind
+	for _, k := range allKinds {
+		if !slices.Contains(sqliteOnly, k) {
+			produced = append(produced, k)
+		}
+	}
+	coverage(t, cases, produced)
+	url := os.Getenv("SCHEMYCRO_PG_URL")
+	if url == "" {
+		t.Skip("SCHEMYCRO_PG_URL is not set")
+	}
+	pool, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			conn := func() *sql.Conn {
+				conn, err := pool.Conn(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				return conn
+			}
+			// schema creates a schema with a unique name holding ddl, dropped when the test
+			// ends.
+			schema := func(conn *sql.Conn, ddl string) string {
+				b := make([]byte, 6)
+				_, _ = rand.Read(b)
+				name := "cases_" + hex.EncodeToString(b)
+				t.Cleanup(func() {
+					_, _ = conn.ExecContext(context.WithoutCancel(t.Context()), "DROP SCHEMA IF EXISTS "+name+" CASCADE")
+				})
+				q := fmt.Sprintf("CREATE SCHEMA %s; SET search_path TO %s, public; %s; RESET search_path", name, name, ddl)
+				if _, err := conn.ExecContext(t.Context(), q); err != nil {
+					t.Fatal(err)
+				}
+				return name
+			}
+			target, fresh := conn(), conn()
+			targetSchema, freshSchema := schema(target, c.from+"\n"+c.rows), schema(fresh, c.to)
+			c.run(t, databases{
+				d:            postgres.New(targetSchema),
+				freshDialect: postgres.New(freshSchema),
+				target:       target, fresh: fresh, dev: conn(),
+			})
+		})
+	}
+}

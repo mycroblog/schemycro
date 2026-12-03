@@ -1,0 +1,2 @@
+-- SPDX-License-Identifier: MIT
+CREATE TABLE t (id TEXT PRIMARY KEY, n INTEGER CONSTRAINT t_n CHECK (n > 0), m INTEGER CHECK (m > 0), o INTEGER, CHECK (n < 100));

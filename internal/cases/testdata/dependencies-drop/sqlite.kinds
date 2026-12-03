@@ -1,0 +1,4 @@
+drop table
+drop column
+drop unique constraint
+drop index
