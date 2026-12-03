@@ -299,6 +299,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectStatistics(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectPolicies(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -450,9 +453,10 @@ func own(alias string) string {
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
 // and foreign tables, types of its own (enums, domains, and others), collations, operators,
-// operator classes and families, text search objects, conversions, policies, rules other than a view's own; tables with row-level security or inheritance; and
-// columns of materialized views with a storage, compression, statistics target or options other
-// than the default. Identity columns are found as the columns are read.
+// operator classes and families, text search objects, conversions, rules other than a view's
+// own; tables with inheritance; and columns of materialized views with a storage, compression,
+// statistics target or options other than the default. Identity columns are found as the
+// columns are read.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
 	err := scan(ctx, q, `
@@ -519,10 +523,6 @@ SELECT kind, object FROM (
   WHERE n.nspname = $1 AND NOT EXISTS (
     SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_conversion'::regclass AND x.objid = o.oid AND x.deptype = 'e')
   UNION ALL
-  SELECT 'policy', c.relname || '.' || pol.polname
-  FROM pg_policy pol JOIN pg_class c ON c.oid = pol.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1
-  UNION ALL
   SELECT 'rule', c.relname || '.' || rw.rulename
   FROM pg_rewrite rw JOIN pg_class c ON c.oid = rw.ev_class JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = $1 AND rw.rulename <> '_RETURN'
@@ -530,7 +530,6 @@ SELECT kind, object FROM (
   SELECT k.kind, c.relname::text
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
   LATERAL (VALUES
-    ('row-level security', c.relrowsecurity OR c.relforcerowsecurity),
     ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid))
   ) AS k(kind, found)
   WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND k.found

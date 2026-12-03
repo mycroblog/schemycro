@@ -13,9 +13,9 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
-//  0. the triggers, the extended statistics objects (see statistics), then the views and the
-//     materialized views, that go, or that the plan drops to create again, are dropped (see
-//     objects), with the functions that read them;
+//  0. the triggers, the policies (see decidePolicies), the extended statistics objects (see
+//     statistics), then the views and the materialized views, that go, or that the plan drops
+//     to create again, are dropped (see objects), with the functions that read them;
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
@@ -34,12 +34,13 @@ import (
 //     stored generated columns and the checks that call a function whose body changed are
 //     computed and checked again;
 //  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
-//     one ALTER TABLE for its options and those of its columns, and its replica identity, and
+//     one ALTER TABLE for its options and those of its columns, its replica identity and its
+//     row-level security, and
 //     the extended statistics objects are created;
 //  9. the foreign keys are added, one ALTER TABLE per table;
 //  10. the views and the materialized views, and the functions step 6 left, are created or
 //     replaced, each after what it needs;
-//  11. the triggers are created.
+//  11. the triggers are created, then the policies are created or altered.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
@@ -111,7 +112,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	dropViews, createViews := p.views()
 	dropTriggers, createTriggers := p.triggers()
 	dropStatistics, createStatistics := p.statistics()
-	stmts := slices.Concat(dropTriggers, dropStatistics, dropViews)
+	dropPolicies, createPolicies := p.policies()
+	stmts := slices.Concat(dropTriggers, dropPolicies, dropStatistics, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	for _, t := range cur.Tables {
@@ -137,6 +139,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
 	stmts = append(stmts, createTriggers...)
+	stmts = append(stmts, createPolicies...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
 
@@ -153,6 +156,9 @@ type planner struct {
 	// goneTriggers are the triggers the plan drops, by triggerKey, to create again if des has
 	// them.
 	goneTriggers map[string]bool
+	// gonePolicies are the policies the plan drops, by triggerKey, to create again if des has
+	// them.
+	gonePolicies map[string]bool
 	// lateFns are the functions created with the views rather than before the tables' actions,
 	// and earlyFns those dropped with the views rather than with the tables (see
 	// lateFunctions).
@@ -276,6 +282,7 @@ func (p *planner) objects() {
 		}
 	}
 	p.decideTriggers(droppedTable, blocked)
+	p.decidePolicies(droppedTable, reads)
 }
 
 // tables decides the actions on each table that stays: those that remove what calls a function
@@ -756,6 +763,12 @@ func (p *planner) options(stmts []string) []string {
 			}
 		}
 		actions = append(actions, parameters("", ct.Parameters, dt.Parameters)...)
+		if ct.RowSecurity != dt.RowSecurity {
+			actions = append(actions, map[bool]string{true: "ENABLE", false: "DISABLE"}[dt.RowSecurity]+" ROW LEVEL SECURITY")
+		}
+		if ct.ForceRowSecurity != dt.ForceRowSecurity {
+			actions = append(actions, map[bool]string{true: "FORCE", false: "NO FORCE"}[dt.ForceRowSecurity]+" ROW LEVEL SECURITY")
+		}
 		for _, dc := range dt.Columns {
 			base := &schemycro.Column{}
 			if cc := ct.Column(dc.Name); cc != nil && !p.added[dt.Name][dc.Name] {

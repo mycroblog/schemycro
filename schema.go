@@ -66,6 +66,11 @@ type Table struct {
 	Triggers    []*Trigger
 	// Statistics are the table's extended statistics objects, on PostgreSQL.
 	Statistics []*Statistics
+	// Policies are the table's row-level security policies, on PostgreSQL.
+	Policies []*Policy
+	// RowSecurity and ForceRowSecurity report, on PostgreSQL, whether row-level security is
+	// enabled on the table, and whether it applies to the table's owner too.
+	RowSecurity, ForceRowSecurity bool
 	// Options are the table's options joined by ", ": on SQLite, "strict" and "without rowid",
 	// lower case and sorted; on PostgreSQL, "unlogged", Parameters, and "replica identity" with
 	// ReplicaIdentity. Diff compares them.
@@ -244,6 +249,27 @@ type Statistics struct {
 	// Uses lists the columns of its table it uses, and Functions the signatures of the schema's
 	// functions its expressions call. Diff ignores them, as Def determines them.
 	Uses      []string
+	Functions []string
+}
+
+// Policy is a PostgreSQL row-level security policy of a table.
+type Policy struct {
+	Name string
+	// Def is the CREATE POLICY statement that creates the policy, written from the catalog.
+	Def string
+	// Command is the command it applies to (ALL, SELECT, INSERT, UPDATE or DELETE), Permissive
+	// whether it is permissive rather than restrictive, Roles the roles it applies to, sorted
+	// and joined by ", ", and Using and Check its USING and WITH CHECK expressions, empty for
+	// none. Diff ignores them, as Def holds them.
+	Command    string
+	Permissive bool
+	Roles      string
+	Using      string
+	Check      string
+	// Uses lists the tables and views of the schema, and their columns, that its expressions
+	// read, and Functions the signatures of the schema's functions they call. Diff ignores
+	// them, as Def determines them.
+	Uses      []Use
 	Functions []string
 }
 
