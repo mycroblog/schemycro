@@ -41,3 +41,32 @@ jobs:
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.14.0
+
+  # The convergence check of ADR-0023 §2 of mycroblog/my, over every pair of revisions of its
+  # schema history, on SQLite and PostgreSQL 18.
+  history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        env:
+          POSTGRES_USER: schemycro
+          POSTGRES_PASSWORD: schemycro
+          POSTGRES_DB: schemycro
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U schemycro" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      SCHEMYCRO_PG_URL: postgres://schemycro:schemycro@localhost:5432/schemycro?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Clone mycroblog/my with its history
+        run: git clone --single-branch --branch main --no-tags https://github.com/mycroblog/my.git "$RUNNER_TEMP/my"
+      - name: Convergence over the schema history of my
+        run: go test -count=1 -v -timeout 55m -run '^TestHistory' ./internal/history/
+        env:
+          SCHEMYCRO_MY_REPO: ${{ runner.temp }}/my
