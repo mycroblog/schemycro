@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -31,7 +32,8 @@ import (
 //  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
 //     stored generated columns and the checks that call a function whose body changed are
 //     computed and checked again;
-//  8. the new and changed indexes are created, and those step 2 dropped;
+//  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
+//     one ALTER TABLE for its options and those of its columns, and its replica identity;
 //  9. the foreign keys are added, one ALTER TABLE per table;
 //  10. the views and the materialized views, and the functions step 6 left, are created or
 //     replaced, each after what it needs;
@@ -127,6 +129,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	stmts = append(stmts, addIdx...)
+	stmts = append(stmts, p.options(stmts)...)
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
 	stmts = append(stmts, createTriggers...)
@@ -158,6 +161,8 @@ type planner struct {
 	// rebuilt holds the tables whose indexes and constraints the plan drops and creates again,
 	// as it drops and adds columns that they may use.
 	rebuilt map[string]bool
+	// added holds, by table, the columns the plan adds or drops and adds again.
+	added map[string]map[string]bool
 }
 
 // calls reports whether one of the signatures is in set.
@@ -273,7 +278,7 @@ func (p *planner) objects() {
 // the plan drops (step 3), and the others (step 5 or 7).
 func (p *planner) tables() {
 	p.pre, p.alter = map[string][]string{}, map[string][]string{}
-	p.post, p.rebuilt = map[string]bool{}, map[string]bool{}
+	p.post, p.rebuilt, p.added = map[string]bool{}, map[string]bool{}, map[string]map[string]bool{}
 	made := p.made()
 	for _, dt := range p.des.Tables {
 		ct := p.cur.Table(dt.Name)
@@ -331,6 +336,12 @@ func (p *planner) tables() {
 			}
 		}
 		p.alter[dt.Name] = alterTable(after, dt, regen, recheck)
+		p.added[dt.Name] = map[string]bool{}
+		for _, c := range dt.Columns {
+			if after.Column(c.Name) == nil || regen[c.Name] {
+				p.added[dt.Name][c.Name] = true
+			}
+		}
 		p.rebuilt[dt.Name] = dropped || len(regen) > 0
 		// The actions wait for the functions when the table calls one the plan creates or
 		// replaces.
@@ -718,4 +729,98 @@ func columnDef(c *schemycro.Column) string {
 // dropRoutine returns the statement that drops the function or procedure f.
 func dropRoutine(f *schemycro.Function) string {
 	return "DROP ROUTINE " + quoteIdent(f.Name) + "(" + f.Args + ")"
+}
+
+// options returns the statements that bring the options of each table of des, and of its
+// columns, and its replica identity, to des, given the statements before them. A new table, a
+// column that is added, and a column whose type changes (which resets its storage and
+// compression) start from the defaults. The replica identity is set again when the index it
+// uses is dropped by stmts, as PostgreSQL then forgets it.
+func (p *planner) options(stmts []string) []string {
+	var out []string
+	for _, dt := range p.des.Tables {
+		ct := p.cur.Table(dt.Name)
+		if ct == nil {
+			ct = &schemycro.Table{Name: dt.Name}
+		}
+		var actions []string
+		if ct.Unlogged != dt.Unlogged {
+			if dt.Unlogged {
+				actions = append(actions, "SET UNLOGGED")
+			} else {
+				actions = append(actions, "SET LOGGED")
+			}
+		}
+		actions = append(actions, parameters("", ct.Parameters, dt.Parameters)...)
+		for _, dc := range dt.Columns {
+			base := &schemycro.Column{}
+			if cc := ct.Column(dc.Name); cc != nil && !p.added[dt.Name][dc.Name] {
+				base = cc
+				if cc.Type != dc.Type {
+					k := *cc
+					k.Storage, k.Compression = "", ""
+					base = &k
+				}
+			}
+			column := "ALTER COLUMN " + quoteIdent(dc.Name) + " "
+			for _, o := range [][3]string{
+				{"STORAGE", base.Storage, dc.Storage},
+				{"COMPRESSION", base.Compression, dc.Compression},
+				{"STATISTICS", base.Statistics, dc.Statistics},
+			} {
+				if o[1] != o[2] {
+					actions = append(actions, column+"SET "+o[0]+" "+cmp.Or(strings.ToUpper(o[2]), "DEFAULT"))
+				}
+			}
+			actions = append(actions, parameters(column, base.Parameters, dc.Parameters)...)
+		}
+		identity := dt.ReplicaIdentity != ct.ReplicaIdentity
+		if index, ok := strings.CutPrefix(dt.ReplicaIdentity, "index "); ok && !identity {
+			alter := "ALTER TABLE " + quoteIdent(dt.Name)
+			identity = slices.ContainsFunc(stmts, func(s string) bool {
+				return s == "DROP INDEX "+quoteIdent(index) ||
+					strings.HasPrefix(s, alter) && strings.Contains(s, "DROP CONSTRAINT "+quoteIdent(index)+",") ||
+					strings.HasPrefix(s, alter) && strings.HasSuffix(s, "DROP CONSTRAINT "+quoteIdent(index))
+			})
+		}
+		if identity {
+			switch index, ok := strings.CutPrefix(dt.ReplicaIdentity, "index "); {
+			case ok:
+				actions = append(actions, "REPLICA IDENTITY USING INDEX "+quoteIdent(index))
+			case dt.ReplicaIdentity == "":
+				actions = append(actions, "REPLICA IDENTITY DEFAULT")
+			default:
+				actions = append(actions, "REPLICA IDENTITY "+strings.ToUpper(dt.ReplicaIdentity))
+			}
+		}
+		if len(actions) > 0 {
+			out = append(out, alterStmt(dt.Name, actions))
+		}
+	}
+	return out
+}
+
+// parameters returns the actions, each prefixed with prefix, that bring the storage parameters
+// from to to: one SET of those that change or come, one RESET of those that go.
+func parameters(prefix string, from, to []string) []string {
+	var set, reset []string
+	for _, p := range to {
+		if !slices.Contains(from, p) {
+			set = append(set, p)
+		}
+	}
+	for _, p := range from {
+		name, _, _ := strings.Cut(p, "=")
+		if !slices.ContainsFunc(to, func(q string) bool { return strings.HasPrefix(q, name+"=") }) {
+			reset = append(reset, name)
+		}
+	}
+	var out []string
+	if len(set) > 0 {
+		out = append(out, prefix+"SET ("+strings.Join(set, ", ")+")")
+	}
+	if len(reset) > 0 {
+		out = append(out, prefix+"RESET ("+strings.Join(reset, ", ")+")")
+	}
+	return out
 }

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // ChangeKind classifies a change. The kinds are fine enough to decide whether a change can lose
@@ -44,6 +45,9 @@ const (
 	// ChangeColumn changes the clauses of a SQLite column definition that no other kind
 	// describes (Column.Def), such as a conflict clause.
 	ChangeColumn ChangeKind = "change column definition"
+	// ChangeColumnOptions changes a PostgreSQL column's storage, compression, statistics target
+	// or options.
+	ChangeColumnOptions ChangeKind = "change column options"
 
 	// AddPrimaryKey adds a primary key.
 	AddPrimaryKey ChangeKind = "add primary key"
@@ -280,6 +284,9 @@ func diffTable(ct, dt *Table) []Change {
 		if cc.Def != dc.Def {
 			add(ChangeColumn, dc.Name, cc.Def, dc.Def)
 		}
+		if from, to := columnOptions(cc), columnOptions(dc); from != to {
+			add(ChangeColumnOptions, dc.Name, from, to)
+		}
 	}
 	for _, c := range ct.Constraints {
 		if d := dt.Constraint(c.Key()); d == nil || d.Kind != c.Kind {
@@ -350,6 +357,17 @@ func constraintObject(c *Constraint) string {
 		return c.Name
 	}
 	return c.Column
+}
+
+// columnOptions describes a column's storage, compression, statistics target and options.
+func columnOptions(c *Column) string {
+	var out []string
+	for _, o := range [][2]string{{"storage", c.Storage}, {"compression", c.Compression}, {"statistics", c.Statistics}} {
+		if o[1] != "" {
+			out = append(out, o[0]+" "+o[1])
+		}
+	}
+	return strings.Join(append(out, c.Parameters...), ", ")
 }
 
 func generated(c *Column) string {

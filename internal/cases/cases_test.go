@@ -32,14 +32,14 @@ import (
 	"github.com/mycroblog/schemycro/sqlite"
 )
 
-// allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's table options
-// and column definitions; SQLite all but those of materialized views and functions.
+// allKinds are the kinds of change. PostgreSQL produces all but that of SQLite's column
+// definitions; SQLite all but those of column options, materialized views and functions.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
 	schemycro.ChangeColumnType, schemycro.SetColumnNotNull, schemycro.DropColumnNotNull,
 	schemycro.ChangeColumnDefault, schemycro.ChangeColumnCollation, schemycro.ChangeColumnGenerated,
-	schemycro.ChangeColumn,
+	schemycro.ChangeColumn, schemycro.ChangeColumnOptions,
 	schemycro.AddPrimaryKey, schemycro.DropPrimaryKey, schemycro.ChangePrimaryKey,
 	schemycro.AddUnique, schemycro.DropUnique, schemycro.ChangeUnique,
 	schemycro.AddCheck, schemycro.DropCheck, schemycro.ChangeCheck,
@@ -53,8 +53,9 @@ var allKinds = []schemycro.ChangeKind{
 }
 
 var (
-	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
+	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeColumn}
 	postgresOnly = []schemycro.ChangeKind{
+		schemycro.ChangeColumnOptions,
 		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	}

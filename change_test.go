@@ -18,7 +18,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
 		schemycro.ChangeColumnType, schemycro.SetColumnNotNull, schemycro.DropColumnNotNull,
 		schemycro.ChangeColumnDefault, schemycro.ChangeColumnCollation, schemycro.ChangeColumnGenerated,
-		schemycro.ChangeColumn,
+		schemycro.ChangeColumn, schemycro.ChangeColumnOptions,
 		schemycro.AddPrimaryKey, schemycro.DropPrimaryKey, schemycro.ChangePrimaryKey,
 		schemycro.AddUnique, schemycro.DropUnique, schemycro.ChangeUnique,
 		schemycro.AddCheck, schemycro.DropCheck, schemycro.ChangeCheck,

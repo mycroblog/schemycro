@@ -223,15 +223,10 @@ func TestUnsupported(t *testing.T) {
 		{"row-level security", "t", "CREATE TABLE t (a integer); ALTER TABLE t ENABLE ROW LEVEL SECURITY"},
 		{"row-level security", "t", "CREATE TABLE t (a integer); ALTER TABLE t FORCE ROW LEVEL SECURITY"},
 		{"table inheritance", "child", "CREATE TABLE parent (a integer); CREATE TABLE child (b integer) INHERITS (parent)"},
-		{"unlogged table", "t", "CREATE UNLOGGED TABLE t (a integer)"},
-		{"storage parameters", "t", "CREATE TABLE t (a integer) WITH (fillfactor = 70)"},
-		{"storage parameters", "t", "CREATE TABLE t (a text) WITH (toast.autovacuum_enabled = false)"},
-		{"replica identity", "t", "CREATE TABLE t (a integer); ALTER TABLE t REPLICA IDENTITY FULL"},
-		{"column storage", "t.a", "CREATE TABLE t (a text STORAGE EXTERNAL)"},
-		{"column compression", "t.a", "CREATE TABLE t (a text COMPRESSION pglz)"},
-		{"column statistics target", "t.a", "CREATE TABLE t (a integer); ALTER TABLE t ALTER COLUMN a SET STATISTICS 500"},
-		{"column options", "t.a", "CREATE TABLE t (a integer); ALTER TABLE t ALTER COLUMN a SET (n_distinct = 10)"},
 		{"column storage", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STORAGE EXTERNAL"},
+		{"column compression", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET COMPRESSION pglz"},
+		{"column statistics target", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 1 AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STATISTICS 500"},
+		{"column options", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 1 AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET (n_distinct = 10)"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := t.Context()
