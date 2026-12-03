@@ -201,7 +201,6 @@ func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
 		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
-		{"materialized view", "v", "CREATE MATERIALIZED VIEW v AS SELECT 1 AS one"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
 		{"domain", "positive", "CREATE DOMAIN positive AS integer CHECK (VALUE > 0)"},
 		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
@@ -419,5 +418,101 @@ INSERT INTO u (id, a) VALUES ('x', 10)`)
 	}
 	if g != 30 || found != 1 {
 		t.Errorf("g = %d, index finds %d rows; want 30 and 1\nplan:\n%s", g, found, strings.Join(p.Statements, ";\n"))
+	}
+}
+
+func TestMaterializedViewRowsComputedAgain(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	table := `CREATE TABLE t (id text PRIMARY KEY, a integer NOT NULL);
+CREATE FUNCTION f(x integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT x * 2'`
+	views := `CREATE MATERIALIZED VIEW by_function AS SELECT id, f(a) AS v FROM t;
+CREATE MATERIALIZED VIEW by_query AS SELECT id, a + 1 AS v FROM t;
+CREATE MATERIALIZED VIEW indexed AS SELECT id, a FROM t;
+CREATE INDEX indexed_f ON indexed (f(a))`
+	// The row is there before the materialized views, which hold it.
+	name := schema(t, c, table+`;
+INSERT INTO t VALUES ('x', 10);
+`+views)
+	d := postgres.New(name)
+	des, err := d.Desired(ctx, c, strings.NewReplacer("x * 2", "x * 3", "a + 1", "a + 2").Replace(table+";\n"+views))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatal(err)
+	}
+	for view, want := range map[string]int{"by_function": 30, "by_query": 12} {
+		var got int
+		if err := c.QueryRowContext(ctx, `SELECT v FROM `+name+`.`+view).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s holds %d, want %d\nplan:\n%s", view, got, want, strings.Join(p.Statements, ";\n"))
+		}
+	}
+	// The index of indexed, which does not call f itself, is built again: the lookup goes
+	// through it.
+	exec(t, c, "SET enable_seqscan = off")
+	defer exec(t, c, "RESET enable_seqscan")
+	var found int
+	err = c.QueryRowContext(ctx, `SELECT count(*) FROM `+name+`.indexed WHERE `+name+`.f(a) = 30`).Scan(&found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found != 1 {
+		t.Errorf("the index of indexed finds %d rows, want 1\nplan:\n%s", found, strings.Join(p.Statements, ";\n"))
+	}
+}
+
+func TestRecreatedMaterializedViewKeepsPrivilegesAndComment(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
+CREATE MATERIALIZED VIEW m AS SELECT id, b FROM t;
+GRANT SELECT ON m TO PUBLIC;
+REVOKE TRUNCATE ON m FROM CURRENT_USER;
+COMMENT ON MATERIALIZED VIEW m IS 'it''s m'`)
+	// The privileges are compared as a set: their order in relacl has no meaning.
+	state := func() string {
+		t.Helper()
+		var s string
+		err := c.QueryRowContext(ctx, `
+SELECT concat_ws(' | ', (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(relacl) a),
+  pg_get_userbyid(relowner), obj_description(oid, 'pg_class'))
+FROM pg_class WHERE relname = 'm' AND relnamespace = $1::regnamespace`, name).Scan(&s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	d := postgres.New(name)
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
+CREATE MATERIALIZED VIEW m AS SELECT id, b AS body FROM t`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatal(err)
+	}
+	if after := state(); after != before {
+		t.Errorf("after the plan: %s, want %s\nplan:\n%s", after, before, strings.Join(p.Statements, ";\n"))
 	}
 }

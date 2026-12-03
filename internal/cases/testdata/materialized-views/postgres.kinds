@@ -1,0 +1,7 @@
+add materialized view
+drop materialized view
+change materialized view
+add index
+drop index
+change unique index
+change function
