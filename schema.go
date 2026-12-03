@@ -2,12 +2,13 @@
 
 package schemycro
 
-// Schema is the inspected state of the tables of one PostgreSQL schema or one SQLite database,
-// in the canonical form its dialect reads from the catalog.
+// Schema is the inspected state of the tables and views of one PostgreSQL schema or one SQLite
+// database, in the canonical form its dialect reads from the catalog.
 type Schema struct {
-	// Name is the PostgreSQL schema the tables belong to. It is empty on SQLite.
+	// Name is the PostgreSQL schema the tables and views belong to. It is empty on SQLite.
 	Name   string
 	Tables []*Table
+	Views  []*View
 }
 
 // Table returns the table named name, or nil.
@@ -15,6 +16,16 @@ func (s *Schema) Table(name string) *Table {
 	for _, t := range s.Tables {
 		if t.Name == name {
 			return t
+		}
+	}
+	return nil
+}
+
+// View returns the view named name, or nil.
+func (s *Schema) View(name string) *View {
+	for _, v := range s.Views {
+		if v.Name == name {
+			return v
 		}
 	}
 	return nil
@@ -137,4 +148,29 @@ type Index struct {
 	// SQL is SQLite's CREATE INDEX statement as stored in sqlite_schema, used to create the
 	// index. It is empty on PostgreSQL.
 	SQL string
+}
+
+// View is a view.
+type View struct {
+	Name string
+	// Def is the view's query as the dialect reads it back: pg_get_viewdef on PostgreSQL, the
+	// normalized stored statement on SQLite.
+	Def string
+	// Options are PostgreSQL's view options (such as "check_option=local" or
+	// "security_barrier=true"), sorted and joined by ", ". They are empty on SQLite.
+	Options string
+	// Uses lists what the view reads: tables and views, and on PostgreSQL their columns. The
+	// planners order the plan by it. Diff ignores it, as the query determines it.
+	Uses []Use
+	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
+	// It is empty on PostgreSQL.
+	SQL string
+}
+
+// Use is a table or view that a view reads, or one of its columns.
+type Use struct {
+	// Relation is the name of the table or view.
+	Relation string
+	// Column is the column of Relation that is read, or empty for the relation itself.
+	Column string
 }
