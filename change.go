@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT
+
+package schemycro
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+)
+
+// ChangeKind classifies a change. The kinds are fine enough to decide whether a change can lose
+// data or fail on existing rows without reading the SQL of the plan.
+type ChangeKind string
+
+// The kinds of change.
+const (
+	// AddTable adds a table, with its columns, constraints, and indexes.
+	AddTable ChangeKind = "add table"
+	// DropTable drops a table and its rows.
+	DropTable ChangeKind = "drop table"
+	// ChangeTableOptions changes SQLite's table options (STRICT, WITHOUT ROWID).
+	ChangeTableOptions ChangeKind = "change table options"
+
+	// AddColumn adds a column that is nullable, has a default, or is generated.
+	AddColumn ChangeKind = "add column"
+	// AddNotNullColumn adds a NOT NULL column without a default, which fails on a table with
+	// rows.
+	AddNotNullColumn ChangeKind = "add not null column without default"
+	// DropColumn drops a column and its values.
+	DropColumn ChangeKind = "drop column"
+	// ChangeColumnType changes the type of a column.
+	ChangeColumnType ChangeKind = "change column type"
+	// SetColumnNotNull makes a column NOT NULL.
+	SetColumnNotNull ChangeKind = "set column not null"
+	// DropColumnNotNull makes a column nullable.
+	DropColumnNotNull ChangeKind = "drop column not null"
+	// ChangeColumnDefault sets, changes, or removes the default of a column.
+	ChangeColumnDefault ChangeKind = "change column default"
+	// ChangeColumnCollation changes the collation of a column.
+	ChangeColumnCollation ChangeKind = "change column collation"
+	// ChangeColumnGenerated changes whether a column is generated, its expression, or whether
+	// it is stored.
+	ChangeColumnGenerated ChangeKind = "change generated column"
+	// ChangeColumn changes the clauses of a SQLite column definition that no other kind
+	// describes (Column.Def), such as a conflict clause.
+	ChangeColumn ChangeKind = "change column definition"
+
+	// AddPrimaryKey adds a primary key.
+	AddPrimaryKey ChangeKind = "add primary key"
+	// DropPrimaryKey drops a primary key.
+	DropPrimaryKey ChangeKind = "drop primary key"
+	// ChangePrimaryKey changes a primary key.
+	ChangePrimaryKey ChangeKind = "change primary key"
+	// AddUnique adds a unique constraint.
+	AddUnique ChangeKind = "add unique constraint"
+	// DropUnique drops a unique constraint.
+	DropUnique ChangeKind = "drop unique constraint"
+	// ChangeUnique changes a unique constraint.
+	ChangeUnique ChangeKind = "change unique constraint"
+	// AddCheck adds a CHECK constraint.
+	AddCheck ChangeKind = "add check"
+	// DropCheck drops a CHECK constraint.
+	DropCheck ChangeKind = "drop check"
+	// ChangeCheck changes the expression of a CHECK constraint.
+	ChangeCheck ChangeKind = "change check"
+	// AddForeignKey adds a foreign key.
+	AddForeignKey ChangeKind = "add foreign key"
+	// DropForeignKey drops a foreign key.
+	DropForeignKey ChangeKind = "drop foreign key"
+	// ChangeForeignKey changes a foreign key.
+	ChangeForeignKey ChangeKind = "change foreign key"
+
+	// AddIndex adds an index that is not unique.
+	AddIndex ChangeKind = "add index"
+	// AddUniqueIndex adds a unique index, which fails on rows that repeat its key.
+	AddUniqueIndex ChangeKind = "add unique index"
+	// DropIndex drops an index.
+	DropIndex ChangeKind = "drop index"
+	// ChangeIndex changes an index into one that is not unique.
+	ChangeIndex ChangeKind = "change index"
+	// ChangeUniqueIndex changes an index into a unique one, which fails on rows that repeat its
+	// new key.
+	ChangeUniqueIndex ChangeKind = "change unique index"
+)
+
+var constraintKinds = map[ConstraintKind][3]ChangeKind{
+	PrimaryKey: {AddPrimaryKey, DropPrimaryKey, ChangePrimaryKey},
+	Unique:     {AddUnique, DropUnique, ChangeUnique},
+	Check:      {AddCheck, DropCheck, ChangeCheck},
+	ForeignKey: {AddForeignKey, DropForeignKey, ChangeForeignKey},
+}
+
+// Change is one difference between the current and the desired schema.
+type Change struct {
+	Kind  ChangeKind
+	Table string
+	// Object is the column, constraint, or index the change is about: a constraint's name, or
+	// the column of an unnamed SQLite column constraint. It is empty for a change of the table
+	// itself and for an unnamed SQLite table constraint.
+	Object string
+	// From and To are the current and the desired value of what changes, where it has one: a
+	// type, a default, an expression, or the definition of a constraint or an index.
+	From string
+	To   string
+}
+
+// String describes the change in one line.
+func (c Change) String() string {
+	s := string(c.Kind) + " " + c.Table
+	if c.Object != "" {
+		s += "." + c.Object
+	}
+	if c.From != "" || c.To != "" {
+		s += fmt.Sprintf(": %q -> %q", c.From, c.To)
+	}
+	return s
+}
+
+// Destructive reports whether the change loses data by itself: it drops a table or a column.
+func (c Change) Destructive() bool { return c.Kind == DropTable || c.Kind == DropColumn }
+
+// SortChanges sorts changes by table, then by object, then by kind, from, and to, so that a
+// diff lists them in the same order whatever the order of the catalog.
+func SortChanges(changes []Change) {
+	slices.SortStableFunc(changes, func(a, b Change) int {
+		return cmp.Or(
+			cmp.Compare(a.Table, b.Table),
+			cmp.Compare(a.Object, b.Object),
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.From, b.From),
+			cmp.Compare(a.To, b.To),
+		)
+	})
+}
+
+// Diff lists the changes that turn current into desired, sorted by SortChanges. Tables and
+// columns are matched by name, indexes by name, and constraints by Constraint.Key. A table that
+// is added or dropped is one change, without its columns, constraints, or indexes.
+func Diff(current, desired *Schema) []Change {
+	var out []Change
+	for _, ct := range current.Tables {
+		if desired.Table(ct.Name) == nil {
+			out = append(out, Change{Kind: DropTable, Table: ct.Name})
+		}
+	}
+	for _, dt := range desired.Tables {
+		ct := current.Table(dt.Name)
+		if ct == nil {
+			out = append(out, Change{Kind: AddTable, Table: dt.Name})
+			continue
+		}
+		out = append(out, diffTable(ct, dt)...)
+	}
+	SortChanges(out)
+	return out
+}
+
+func diffTable(ct, dt *Table) []Change {
+	var out []Change
+	add := func(k ChangeKind, object, from, to string) {
+		out = append(out, Change{Kind: k, Table: dt.Name, Object: object, From: from, To: to})
+	}
+	if ct.Options != dt.Options {
+		add(ChangeTableOptions, "", ct.Options, dt.Options)
+	}
+	for _, cc := range ct.Columns {
+		if dt.Column(cc.Name) == nil {
+			add(DropColumn, cc.Name, "", "")
+		}
+	}
+	for _, dc := range dt.Columns {
+		cc := ct.Column(dc.Name)
+		if cc == nil {
+			if dc.NotNull && dc.Default == "" && dc.Generated == "" {
+				add(AddNotNullColumn, dc.Name, "", "")
+			} else {
+				add(AddColumn, dc.Name, "", "")
+			}
+			continue
+		}
+		if cc.Generated != dc.Generated || cc.GeneratedStored != dc.GeneratedStored {
+			add(ChangeColumnGenerated, dc.Name, generated(cc), generated(dc))
+			continue
+		}
+		if cc.Type != dc.Type {
+			add(ChangeColumnType, dc.Name, cc.Type, dc.Type)
+		}
+		if cc.Collation != dc.Collation {
+			add(ChangeColumnCollation, dc.Name, cc.Collation, dc.Collation)
+		}
+		switch {
+		case !cc.NotNull && dc.NotNull:
+			add(SetColumnNotNull, dc.Name, "", "")
+		case cc.NotNull && !dc.NotNull:
+			add(DropColumnNotNull, dc.Name, "", "")
+		}
+		if cc.Default != dc.Default {
+			add(ChangeColumnDefault, dc.Name, cc.Default, dc.Default)
+		}
+		if cc.Def != dc.Def {
+			add(ChangeColumn, dc.Name, cc.Def, dc.Def)
+		}
+	}
+	for _, c := range ct.Constraints {
+		if d := dt.Constraint(c.Key()); d == nil || d.Kind != c.Kind {
+			add(constraintKinds[c.Kind][1], constraintObject(c), c.Def, "")
+		}
+	}
+	for _, d := range dt.Constraints {
+		switch c := ct.Constraint(d.Key()); {
+		case c == nil || c.Kind != d.Kind:
+			add(constraintKinds[d.Kind][0], constraintObject(d), "", d.Def)
+		case c.Def != d.Def || c.Column != d.Column || c.References != d.References:
+			add(constraintKinds[d.Kind][2], constraintObject(d), c.Def, d.Def)
+		}
+	}
+	for _, i := range ct.Indexes {
+		if dt.Index(i.Name) == nil {
+			add(DropIndex, i.Name, i.Def, "")
+		}
+	}
+	for _, d := range dt.Indexes {
+		i := ct.Index(d.Name)
+		switch {
+		case i == nil && d.Unique:
+			add(AddUniqueIndex, d.Name, "", d.Def)
+		case i == nil:
+			add(AddIndex, d.Name, "", d.Def)
+		case i.Def == d.Def && i.Unique == d.Unique:
+		case d.Unique:
+			add(ChangeUniqueIndex, d.Name, i.Def, d.Def)
+		default:
+			add(ChangeIndex, d.Name, i.Def, d.Def)
+		}
+	}
+	return out
+}
+
+func constraintObject(c *Constraint) string {
+	if c.Name != "" {
+		return c.Name
+	}
+	return c.Column
+}
+
+func generated(c *Column) string {
+	switch {
+	case c.Generated == "":
+		return ""
+	case c.GeneratedStored:
+		return c.Generated + " stored"
+	default:
+		return c.Generated + " virtual"
+	}
+}
