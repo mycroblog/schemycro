@@ -255,6 +255,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 		return nil, err
 	}
 
+	if err := inspectTriggers(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -384,7 +387,7 @@ WHERE n.nspname = $1 AND c.relkind = 'v' ORDER BY 1, 2, 3`, s.Name, func(rows *s
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle: materialized views, sequences, partitioned and foreign tables,
-// types of its own (enums, domains, and others), and triggers. Identity columns and
+// and types of its own (enums, domains, and others). Identity columns and
 // exclusion constraints are found as the columns and constraints are read.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
@@ -404,10 +407,6 @@ SELECT kind, object FROM (
   WHERE n.nspname = $1 AND t.typrelid = 0
     AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
     AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngmultitypid = t.oid)
-  UNION ALL
-  SELECT 'trigger', c.relname || '.' || tg.tgname
-  FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1 AND NOT tg.tgisinternal
 ) o ORDER BY kind, object LIMIT 1`, name, func(rows *sql.Rows) error {
 		found = &schemycro.UnsupportedError{}
 		return rows.Scan(&found.Kind, &found.Name)

@@ -202,7 +202,6 @@ func TestUnsupported(t *testing.T) {
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
 		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
 		{"materialized view", "v", "CREATE MATERIALIZED VIEW v AS SELECT 1 AS one"},
-		{"trigger", "t.tg", "CREATE TABLE t (id text); CREATE FUNCTION public.schemycro_test_noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION public.schemycro_test_noop()"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
 		{"domain", "positive", "CREATE DOMAIN positive AS integer CHECK (VALUE > 0)"},
 		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
@@ -224,7 +223,6 @@ func TestUnsupported(t *testing.T) {
 			if !errors.As(err, &u) || u.Kind != tc.kind || u.Name != tc.name {
 				t.Errorf("Inspect: %v, want %s %s unsupported", err, tc.kind, tc.name)
 			}
-			_, _ = c.ExecContext(context.WithoutCancel(ctx), "DROP FUNCTION IF EXISTS public.schemycro_test_noop() CASCADE")
 		})
 	}
 }
