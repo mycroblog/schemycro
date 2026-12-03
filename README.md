@@ -3,15 +3,20 @@
 Declarative schema management for SQLite and PostgreSQL in Go. You declare the schema you want as SQL.
 schemycro brings a database to it without migration files: it inspects, diffs, plans and applies the changes.
 
-- The desired schema is run on a scratch database, so the database parses the SQL. schemycro compares catalogs and never parses SQL into a model of its own.
-- It handles tables, columns, indexes (partial ones included), `CHECK`s, foreign keys, collations, generated columns, and SQLite's `STRICT`.
+- The desired schema is run on a scratch database, so the database parses and validates the SQL. schemycro then reads both
+  databases back: PostgreSQL's catalog in canonical form, and SQLite's stored `CREATE` statements, normalized and
+  cross-checked with its pragmas.
+- It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
+  foreign keys, defaults, collations, generated columns, and SQLite's `STRICT` and `WITHOUT ROWID`.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
 It is built for [`my`](https://github.com/mycroblog/my), the ActivityPub server of mycroblog
 ([ADR-0023](https://github.com/mycroblog/my/blob/main/docs/adr/0023-declarative-schema-management.md)), and it knows nothing about it.
 
-Status: in development; no release yet.
+```sh
+go get github.com/mycroblog/schemycro@v0.1.0
+```
 
 ## Use
 
@@ -37,6 +42,61 @@ err = d.Apply(ctx, conn, plan) // one transaction
 
 `plan.Statements` is the SQL that `Apply` runs, for a dry run. A schema object the library does not handle makes
 `Inspect` and `Desired` return a `*schemycro.UnsupportedError` that names it.
+
+### The scratch database
+
+- **PostgreSQL**: `dev` is any connection to a database where the caller may create a schema, such as the target
+  database itself. `Desired` creates a schema with a unique name, runs the DDL there with `search_path` set to it and
+  `public` (for extensions), and inspects it, all in one transaction that it rolls back: nothing remains, whatever
+  happens. Extensions the schema needs must exist beforehand (`CREATE EXTENSION` in `public`).
+- **SQLite**: `dev` must be an empty database, such as a new in-memory one opened with a single connection. The tables
+  stay in it.
+
+### Applying
+
+- **PostgreSQL**: one transaction, with `search_path` set to the target schema. The plan merges the actions on a table
+  into one `ALTER TABLE`, casts type changes with `USING`, and drops and re-adds the foreign keys around a change of the
+  key they reference.
+- **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
+  transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
+  any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
+  keeping its rows and recreating its indexes. Before committing, `Apply` runs `PRAGMA foreign_key_check` and rolls
+  back if the plan increased the number of violations.
+
+### Change kinds
+
+`Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
+nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, or an index.
+The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
+(`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
+(`AddUniqueIndex`, `ChangeUniqueIndex`), and adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`).
+`Change.Destructive` is true for dropping a table or a column.
+
+## What it does not handle
+
+- **Objects other than tables and what belongs to them.** On PostgreSQL: views and materialized views, sequences
+  (`serial` included), identity columns, triggers, types of the schema's own (enums, domains, composite and range
+  types), partitioned and foreign tables, and exclusion constraints. On SQLite: views, triggers, and virtual tables.
+  `Inspect` and `Desired` refuse them with an `UnsupportedError`. Functions and extensions are neither read nor
+  refused: create them before applying.
+- **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
+- **Data migrations.** A change that rows violate (a new `CHECK`, unique index, or `NOT NULL`) fails, and the whole
+  plan rolls back. Converting the rows first is the caller's job.
+- **Column order.** Columns are compared by name. A column added to an existing table goes last, whatever its place in
+  the desired schema.
+- **Comments, ownership, privileges, and storage parameters** are not compared.
+- **SQLite text comparison.** SQLite keeps no canonical form of expressions, so two texts that mean the same, such as a
+  reordered `IN` list, differ and rebuild the table: safe, but slow on a big table.
+- **Several schemas at once.** A PostgreSQL dialect manages the tables of one schema.
+
+## How it is tested
+
+- A case corpus (`internal/cases`) runs every change kind on both dialects, with rows, on every pull request.
+- The convergence check of ADR-0023 §2 (`internal/history`) runs on `main` and on tags, over every pair of
+  consecutive revisions of `my`'s schema history, on SQLite and PostgreSQL 18: the database brought from the old
+  revision equals the new revision applied from empty, and a second diff is empty.
+- Tests on databases that hold rows cover table rebuilds, `USING` casts, defaults filling existing rows, rollbacks of
+  changes that rows violate, and changing a key that foreign keys reference.
 
 ## License
 
