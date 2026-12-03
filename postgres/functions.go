@@ -68,7 +68,7 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 	}
 
 	// What calls a function of the schema: a default or generation expression, a check, an
-	// index, a view, or another function.
+	// index, a statistics object, a policy, a view, or another function.
 	err = scan(ctx, q, `
 WITH f AS (
   SELECT p.oid, p.proname || '(' || oidvectortypes(p.proargtypes) || ')' AS signature
@@ -91,6 +91,10 @@ UNION ALL
 SELECT 'statistics', c.relname, x.stxname, d.signature
 FROM d JOIN pg_statistic_ext x ON d.classid = 'pg_statistic_ext'::regclass AND x.oid = d.objid
 JOIN pg_class c ON c.oid = x.stxrelid
+UNION ALL
+SELECT 'policy', c.relname, pol.polname, d.signature
+FROM d JOIN pg_policy pol ON d.classid = 'pg_policy'::regclass AND pol.oid = d.objid
+JOIN pg_class c ON c.oid = pol.polrelid
 UNION ALL
 SELECT 'view', v.relname, '', d.signature
 FROM d JOIN pg_rewrite rw ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid
@@ -116,6 +120,12 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 					if k.Name == object {
 						k.Functions = append(k.Functions, signature)
 					}
+				}
+			}
+		case "policy":
+			if t := s.Table(owner); t != nil {
+				if pol := findPolicy(t.Policies, object); pol != nil {
+					pol.Functions = append(pol.Functions, signature)
 				}
 			}
 		case "statistics":

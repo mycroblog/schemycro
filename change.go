@@ -19,7 +19,8 @@ const (
 	AddTable ChangeKind = "add table"
 	// DropTable drops a table and its rows.
 	DropTable ChangeKind = "drop table"
-	// ChangeTableOptions changes SQLite's table options (STRICT, WITHOUT ROWID).
+	// ChangeTableOptions changes a table's options: SQLite's STRICT and WITHOUT ROWID, and
+	// PostgreSQL's logging, storage parameters and replica identity.
 	ChangeTableOptions ChangeKind = "change table options"
 
 	// AddColumn adds a column that is nullable, has a default, or is generated.
@@ -115,6 +116,16 @@ const (
 	// statistics object.
 	ChangeStatistics ChangeKind = "change statistics"
 
+	// ChangeRowSecurity enables, disables, forces or stops forcing row-level security on a
+	// table, which changes the rows that queries see.
+	ChangeRowSecurity ChangeKind = "change row-level security"
+	// AddPolicy adds a row-level security policy to a table.
+	AddPolicy ChangeKind = "add policy"
+	// DropPolicy drops a row-level security policy.
+	DropPolicy ChangeKind = "drop policy"
+	// ChangePolicy changes a row-level security policy.
+	ChangePolicy ChangeKind = "change policy"
+
 	// AddTrigger adds a trigger to a table or a view.
 	AddTrigger ChangeKind = "add trigger"
 	// DropTrigger drops a trigger.
@@ -146,8 +157,8 @@ type Change struct {
 	// Table is the table, the view or the materialized view the change is about, or the
 	// signature of the function (see Function.Signature).
 	Table string
-	// Object is the column, constraint, index, statistics object, or trigger the change is
-	// about: a constraint's name, or the column of an unnamed SQLite column constraint. It is
+	// Object is the column, constraint, index, statistics object, policy, or trigger the change
+	// is about: a constraint's name, or the column of an unnamed SQLite column constraint. It is
 	// empty for a change of the table itself and for an unnamed SQLite table constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
@@ -320,7 +331,50 @@ func diffTable(ct, dt *Table) []Change {
 	}
 	out = append(out, diffIndexes(dt.Name, ct.Indexes, dt.Indexes)...)
 	out = append(out, diffStatistics(dt.Name, ct.Statistics, dt.Statistics)...)
+	if rs := rowSecurity(ct); rs != rowSecurity(dt) {
+		out = append(out, Change{Kind: ChangeRowSecurity, Table: dt.Name, From: rs, To: rowSecurity(dt)})
+	}
+	out = append(out, diffPolicies(dt.Name, ct.Policies, dt.Policies)...)
 	return append(out, diffTriggers(dt.Name, ct.Triggers, dt.Triggers)...)
+}
+
+// rowSecurity describes the row-level security of t: "disabled", "enabled", or with ", forced".
+func rowSecurity(t *Table) string {
+	s := "disabled"
+	if t.RowSecurity {
+		s = "enabled"
+	}
+	if t.ForceRowSecurity {
+		s += ", forced"
+	}
+	return s
+}
+
+// diffPolicies lists the changes between the policies of the table named on.
+func diffPolicies(on string, current, desired []*Policy) []Change {
+	find := func(ps []*Policy, name string) *Policy {
+		for _, p := range ps {
+			if p.Name == name {
+				return p
+			}
+		}
+		return nil
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropPolicy, Table: on, Object: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddPolicy, Table: on, Object: d.Name, To: d.Def})
+		case c.Def != d.Def:
+			out = append(out, Change{Kind: ChangePolicy, Table: on, Object: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
 }
 
 // diffStatistics lists the changes between the extended statistics objects of the table named
