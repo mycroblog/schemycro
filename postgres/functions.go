@@ -67,15 +67,25 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// What calls a function of the schema: a default or generation expression, a check, an
-	// index, a statistics object, a policy, a rule, a view, or another function.
+	// What calls a function, or uses an operator or an operator class, of the schema: a default
+	// or generation expression, a constraint, an index, a statistics object, a policy, a rule, a
+	// view, or a function.
 	err = scan(ctx, q, `
 WITH f AS (
-  SELECT p.oid, p.proname || '(' || oidvectortypes(p.proargtypes) || ')' AS signature
-  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1),
+  SELECT 'pg_proc'::regclass AS classid, p.oid, p.proname || '(' || oidvectortypes(p.proargtypes) || ')' AS signature
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1
+  UNION ALL
+  SELECT 'pg_operator'::regclass, o.oid, 'operator ' || o.oprname || '(' ||
+    COALESCE(format_type(NULLIF(o.oprleft, 0), NULL), 'NONE') || ', ' || format_type(o.oprright, NULL) || ')'
+  FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace WHERE n.nspname = $1
+  UNION ALL
+  SELECT 'pg_opclass'::regclass, c.oid, 'operator class ' || c.opcname || ' USING ' || a.amname || '()'
+  FROM pg_opclass c JOIN pg_am a ON a.oid = c.opcmethod JOIN pg_namespace n ON n.oid = c.opcnamespace
+  WHERE n.nspname = $1),
 d AS (
-  SELECT DISTINCT d.classid, d.objid, f.signature FROM pg_depend d JOIN f ON f.oid = d.refobjid
-  WHERE d.refclassid = 'pg_proc'::regclass AND d.deptype = 'n')
+  SELECT DISTINCT d.classid, d.objid, f.signature FROM pg_depend d
+  JOIN f ON f.oid = d.refobjid AND f.classid = d.refclassid
+  WHERE d.deptype = 'n')
 SELECT 'column', c.relname, a.attname, d.signature
 FROM d JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.objid
 JOIN pg_class c ON c.oid = ad.adrelid JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum

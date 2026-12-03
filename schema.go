@@ -15,6 +15,56 @@ type Schema struct {
 	Functions []*Function
 	// Collations are the collations PostgreSQL's schema creates. They are empty on SQLite.
 	Collations []*Collation
+	// Operators, OperatorClasses and OperatorFamilies are those PostgreSQL's schema creates. They
+	// are empty on SQLite. The Functions lists of what uses one hold its Signature.
+	Operators        []*Operator
+	OperatorClasses  []*OperatorClass
+	OperatorFamilies []*OperatorFamily
+}
+
+// Operator is a PostgreSQL operator. Its name and the types of its operands identify it.
+type Operator struct {
+	Name string
+	// Left and Right are the types of its operands, as PostgreSQL writes them; Left is "NONE"
+	// for a prefix operator.
+	Left, Right string
+	// Def is the CREATE OPERATOR statement that creates it, written from the catalog.
+	Def string
+	// Functions lists the signatures of the schema's functions it calls. Diff ignores it.
+	Functions []string
+}
+
+// Signature identifies the operator, such as "operator ===(integer, integer)".
+func (o *Operator) Signature() string {
+	return "operator " + o.Name + "(" + o.Left + ", " + o.Right + ")"
+}
+
+// OperatorClass is a PostgreSQL operator class. Its name and its index method identify it.
+type OperatorClass struct {
+	Name, Method string
+	// Def is the CREATE OPERATOR CLASS statement that creates it, with its family and its
+	// operators and support functions, written from the catalog.
+	Def string
+	// Functions lists the signatures of the schema's operator family, operators and functions
+	// it uses. Diff ignores it.
+	Functions []string
+}
+
+// Signature identifies the operator class, such as "operator class abs_ops USING btree()".
+func (c *OperatorClass) Signature() string {
+	return "operator class " + c.Name + " USING " + c.Method + "()"
+}
+
+// OperatorFamily is a PostgreSQL operator family. Its name and its index method identify it.
+type OperatorFamily struct {
+	Name, Method string
+	// Def is the CREATE OPERATOR FAMILY statement that creates it.
+	Def string
+}
+
+// Signature identifies the operator family, such as "operator family abs_ops USING btree()".
+func (f *OperatorFamily) Signature() string {
+	return "operator family " + f.Name + " USING " + f.Method + "()"
 }
 
 // Collation is a PostgreSQL collation created in the schema.

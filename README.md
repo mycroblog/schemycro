@@ -12,8 +12,8 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's collations, exclusion constraints, extended statistics, row-level security and policies, rules, table
-  and column options, materialized views, functions and procedures.
+  PostgreSQL's collations, operators, operator classes and families, exclusion constraints, extended statistics,
+  row-level security and policies, rules, table and column options, materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -94,7 +94,10 @@ err = d.Apply(ctx, conn, plan) // one transaction
   The schema's collations are created first and dropped last. A changed collation is renamed and created again first;
   the columns that use it are changed to the new one, and the indexes, constraints, views and other objects that name
   it are built again, before the old one is dropped. If something still uses the old one, that drop fails and `Apply`
-  rolls back.
+  rolls back. Operators, operator classes and families are planned like functions: each is created after the
+  functions and operators it uses and before what uses it, and dropped in the reverse order; one that changes, or that
+  uses a function the plan drops, is dropped and created again with what uses it. An index whose operator class uses
+  a function whose body changes is built again.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -112,7 +115,9 @@ nullability, default, collation, generation), a primary key, a unique constraint
 extended statistics (`AddStatistics`, `DropStatistics`, `ChangeStatistics`; PostgreSQL only), row-level security
 (`ChangeRowSecurity`; PostgreSQL only), a policy (`AddPolicy`, `DropPolicy`, `ChangePolicy`; PostgreSQL only), a
 rule (`AddRule`, `DropRule`, `ChangeRule`; PostgreSQL only), a collation (`AddCollation`, `DropCollation`,
-`ChangeCollation`; PostgreSQL only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view
+`ChangeCollation`; PostgreSQL only), an operator (`AddOperator`, `DropOperator`, `ChangeOperator`; PostgreSQL only),
+an operator class (`AddOperatorClass`, `DropOperatorClass`, `ChangeOperatorClass`; PostgreSQL only), an operator
+family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view
 (`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which computes its rows again; its indexes
 have the index kinds; PostgreSQL only), a trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`,
 and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a function or procedure (`AddFunction`,
@@ -128,8 +133,8 @@ which builds again the unique indexes and the constraints that use it.
 
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
   included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
-  and range types), partitioned, foreign and inheriting tables, operators, operator classes and families,
-  text search objects, conversions, and non-default storage, compression, statistics targets and options of the
+  and range types), partitioned, foreign and inheriting tables, members of an operator family outside its classes
+  (`ALTER OPERATOR FAMILY ... ADD`), text search objects, conversions, and non-default storage, compression, statistics targets and options of the
   columns of materialized views. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an
   `UnsupportedError`.
   Extensions, and the tables, views, sequences, functions and types they own, are neither read nor refused: create

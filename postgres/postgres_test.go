@@ -206,9 +206,7 @@ func TestUnsupported(t *testing.T) {
 		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
-		{"operator", "===", "CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = int4eq)"},
-		{"operator class", "oc", "CREATE OPERATOR CLASS oc FOR TYPE integer USING btree AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 btint4cmp(integer, integer)"},
-		{"operator family", "of", "CREATE OPERATOR FAMILY of USING btree"},
+		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
 		{"text search configuration", "cfg", "CREATE TEXT SEARCH CONFIGURATION cfg (COPY = english)"},
 		{"text search dictionary", "dict", "CREATE TEXT SEARCH DICTIONARY dict (TEMPLATE = simple)"},
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
@@ -564,6 +562,41 @@ CREATE RULE r AS ON INSERT TO v DO INSTEAD INSERT INTO log VALUES (f(NEW.id), 0)
 	if len(v.Rules) != 1 || !slices.Contains(v.Rules[0].Uses, schemycro.Use{Relation: "log", Column: "id"}) ||
 		!slices.Equal(v.Rules[0].Functions, []string{"f(integer)"}) {
 		t.Fatalf("the rules of v are %d, want r using log.id and calling f(integer)", len(v.Rules))
+	}
+}
+
+func TestIndexOnOperatorClassIsBuiltAgain(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := func(body string) string {
+		return `CREATE FUNCTION abs_cmp(a integer, b integer) RETURNS integer LANGUAGE sql IMMUTABLE AS '` + body + `';
+CREATE FUNCTION abs_lt(a integer, b integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT abs(a) < abs(b)';
+CREATE OPERATOR <<< (FUNCTION = abs_lt, LEFTARG = integer, RIGHTARG = integer);
+CREATE OPERATOR CLASS abs_ops FOR TYPE integer USING btree AS OPERATOR 1 <<<, FUNCTION 1 abs_cmp(integer, integer);
+CREATE TABLE t (a integer);
+CREATE INDEX t_a ON t (a abs_ops)`
+	}
+	name := schema(t, c, ddl("SELECT sign(abs(a) - abs(b))::integer"))
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), ddl("SELECT sign(abs(b) - abs(a))::integer"))
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	// The class stays, but the order its support function gives changes: the index is built
+	// again.
+	if !slices.Contains(p.Statements, `DROP INDEX "t_a"`) {
+		t.Errorf("the plan does not build t_a again:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
 	}
 }
 

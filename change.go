@@ -135,6 +135,24 @@ const (
 	// built again.
 	ChangeCollation ChangeKind = "change collation"
 
+	// AddOperator adds an operator.
+	AddOperator ChangeKind = "add operator"
+	// DropOperator drops an operator.
+	DropOperator ChangeKind = "drop operator"
+	// ChangeOperator changes an operator, which is dropped and created with what uses it.
+	ChangeOperator ChangeKind = "change operator"
+	// AddOperatorClass adds an operator class.
+	AddOperatorClass ChangeKind = "add operator class"
+	// DropOperatorClass drops an operator class.
+	DropOperatorClass ChangeKind = "drop operator class"
+	// ChangeOperatorClass changes an operator class, which is dropped and created with the
+	// indexes that use it.
+	ChangeOperatorClass ChangeKind = "change operator class"
+	// AddOperatorFamily adds an operator family.
+	AddOperatorFamily ChangeKind = "add operator family"
+	// DropOperatorFamily drops an operator family.
+	DropOperatorFamily ChangeKind = "drop operator family"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -171,7 +189,8 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
-	// signature of the function (see Function.Signature), or the name of the collation.
+	// signature of the function (see Function.Signature), the name of the collation, or that of
+	// the operator, class or family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
 	// change is about: a constraint's name, or the column of an unnamed SQLite column
@@ -222,6 +241,7 @@ func SortChanges(changes []Change) {
 // options do, and a function or a trigger when its definition does.
 func Diff(current, desired *Schema) []Change {
 	out := diffCollations(current.Collations, desired.Collations)
+	out = append(out, diffOperators(current, desired)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -460,6 +480,63 @@ func diffIndexes(on string, current, desired []*Index) []Change {
 }
 
 // diffTriggers lists the changes between the triggers of the table or view named on.
+// diffOperators lists the changes between the operators, the operator classes and the operator
+// families of the schemas. A change's Table is the operator's name and operand types, or the
+// class's or family's name and method.
+func diffOperators(current, desired *Schema) []Change {
+	type keyed struct{ key, def string }
+	diff := func(kinds [3]ChangeKind, current, desired []keyed) []Change {
+		find := func(ks []keyed, key string) *keyed {
+			for i := range ks {
+				if ks[i].key == key {
+					return &ks[i]
+				}
+			}
+			return nil
+		}
+		var out []Change
+		for _, c := range current {
+			if find(desired, c.key) == nil {
+				out = append(out, Change{Kind: kinds[1], Table: c.key, From: c.def})
+			}
+		}
+		for _, d := range desired {
+			switch c := find(current, d.key); {
+			case c == nil:
+				out = append(out, Change{Kind: kinds[0], Table: d.key, To: d.def})
+			case c.def != d.def:
+				out = append(out, Change{Kind: kinds[2], Table: d.key, From: c.def, To: d.def})
+			}
+		}
+		return out
+	}
+	operators := func(s *Schema) []keyed {
+		var out []keyed
+		for _, o := range s.Operators {
+			out = append(out, keyed{o.Name + "(" + o.Left + ", " + o.Right + ")", o.Def})
+		}
+		return out
+	}
+	classes := func(s *Schema) []keyed {
+		var out []keyed
+		for _, c := range s.OperatorClasses {
+			out = append(out, keyed{c.Name + " USING " + c.Method, c.Def})
+		}
+		return out
+	}
+	families := func(s *Schema) []keyed {
+		var out []keyed
+		for _, f := range s.OperatorFamilies {
+			out = append(out, keyed{f.Name + " USING " + f.Method, f.Def})
+		}
+		return out
+	}
+	// A family's name and method are all its definition: it never changes.
+	out := diff([3]ChangeKind{AddOperatorFamily, DropOperatorFamily, ""}, families(current), families(desired))
+	out = append(out, diff([3]ChangeKind{AddOperator, DropOperator, ChangeOperator}, operators(current), operators(desired))...)
+	return append(out, diff([3]ChangeKind{AddOperatorClass, DropOperatorClass, ChangeOperatorClass}, classes(current), classes(desired))...)
+}
+
 // diffCollations lists the changes between the collations of the schema.
 func diffCollations(current, desired []*Collation) []Change {
 	find := func(cs []*Collation, name string) *Collation {

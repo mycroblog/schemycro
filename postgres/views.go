@@ -117,7 +117,7 @@ func (p *planner) views() (drop, create []string) {
 	for i := len(gone) - 1; i >= 0; i-- {
 		switch o := gone[i]; {
 		case o.f != nil:
-			drop = append(drop, dropRoutine(o.f))
+			drop = append(drop, p.dropRoutine(o.f))
 		case p.cur.MaterializedView(o.v.Name) != nil:
 			drop = append(drop, "DROP MATERIALIZED VIEW "+quoteIdent(o.v.Name))
 		default:

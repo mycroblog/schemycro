@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MIT
+
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"strings"
+
+	"github.com/mycroblog/schemycro"
+)
+
+// signatures is the SQL expression that aggregates the signature (see Function.Signature) of
+// the functions of pg_proc aliased p, one per line.
+const signatures = `string_agg(DISTINCT p.proname || '(' || oidvectortypes(p.proargtypes) || ')', E'\n')`
+
+// inspectOperators reads the operators, other than shells, the operator families and the
+// operator classes the schema creates into s, with what they use. The members of a class are
+// those that depend on it.
+func inspectOperators(ctx context.Context, q querier, s *schemycro.Schema) error {
+	err := scan(ctx, q, `
+SELECT o.oprname, COALESCE(format_type(NULLIF(o.oprleft, 0), NULL), 'NONE'), format_type(o.oprright, NULL),
+       o.oprcode::regproc::text,
+       COALESCE((SELECT c.oprname FROM pg_operator c WHERE c.oid = o.oprcom), ''),
+       COALESCE((SELECT c.oprname FROM pg_operator c WHERE c.oid = o.oprnegate), ''),
+       CASE WHEN o.oprrest = 0 THEN '' ELSE o.oprrest::regproc::text END,
+       CASE WHEN o.oprjoin = 0 THEN '' ELSE o.oprjoin::regproc::text END,
+       o.oprcanhash, o.oprcanmerge,
+       COALESCE((SELECT `+signatures+` FROM pg_proc p
+                 WHERE p.oid IN (o.oprcode, o.oprrest, o.oprjoin) AND p.pronamespace = n.oid), '')
+FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
+WHERE n.nspname = $1 AND o.oprcode <> 0 AND NOT EXISTS (
+  SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_operator'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
+		o := &schemycro.Operator{}
+		var code, commutator, negator, restrict, join, fns string
+		var hashes, merges bool
+		if err := rows.Scan(&o.Name, &o.Left, &o.Right, &code, &commutator, &negator, &restrict, &join, &hashes, &merges, &fns); err != nil {
+			return err
+		}
+		def := "CREATE OPERATOR " + o.Name + " (FUNCTION = " + code
+		if o.Left != "NONE" {
+			def += ", LEFTARG = " + o.Left
+		}
+		def += ", RIGHTARG = " + o.Right
+		for _, a := range [][2]string{{"COMMUTATOR", commutator}, {"NEGATOR", negator}, {"RESTRICT", restrict}, {"JOIN", join}} {
+			if a[1] != "" {
+				def += ", " + a[0] + " = " + a[1]
+			}
+		}
+		if hashes {
+			def += ", HASHES"
+		}
+		if merges {
+			def += ", MERGES"
+		}
+		o.Def, o.Functions = def+")", lines(fns)
+		s.Operators = append(s.Operators, o)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	err = scan(ctx, q, `
+SELECT f.opfname, a.amname
+FROM pg_opfamily f JOIN pg_am a ON a.oid = f.opfmethod JOIN pg_namespace n ON n.oid = f.opfnamespace
+WHERE n.nspname = $1 AND NOT EXISTS (
+  SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_opfamily'::regclass AND x.objid = f.oid AND x.deptype = 'e')
+ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
+		f := &schemycro.OperatorFamily{}
+		if err := rows.Scan(&f.Name, &f.Method); err != nil {
+			return err
+		}
+		f.Def = "CREATE OPERATOR FAMILY " + quoteIdent(f.Name) + " USING " + f.Method
+		s.OperatorFamilies = append(s.OperatorFamilies, f)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return scan(ctx, q, `
+WITH m AS (
+  SELECT d.refobjid AS class, 1 AS kind, ao.amopstrategy AS number,
+         'OPERATOR ' || ao.amopstrategy || ' ' || op.oprname || '(' || format_type(ao.amoplefttype, NULL) || ', ' ||
+           format_type(ao.amoprighttype, NULL) || ')' ||
+           CASE ao.amoppurpose WHEN 'o' THEN ' FOR ORDER BY ' ||
+             (SELECT quote_ident(sf.opfname) FROM pg_opfamily sf WHERE sf.oid = ao.amopsortfamily) ELSE '' END AS item,
+         CASE WHEN op.oprnamespace = n.oid THEN 'operator ' || op.oprname || '(' ||
+           COALESCE(format_type(NULLIF(op.oprleft, 0), NULL), 'NONE') || ', ' || format_type(op.oprright, NULL) || ')' END AS uses
+  FROM pg_amop ao
+  JOIN pg_depend d ON d.classid = 'pg_amop'::regclass AND d.objid = ao.oid AND d.refclassid = 'pg_opclass'::regclass
+  JOIN pg_operator op ON op.oid = ao.amopopr
+  JOIN pg_opclass c ON c.oid = d.refobjid JOIN pg_namespace n ON n.oid = c.opcnamespace
+  WHERE n.nspname = $1
+  UNION ALL
+  SELECT d.refobjid, 2, ap.amprocnum,
+         'FUNCTION ' || ap.amprocnum || ' (' || format_type(ap.amproclefttype, NULL) || ', ' ||
+           format_type(ap.amprocrighttype, NULL) || ') ' || ap.amproc::regprocedure::text,
+         CASE WHEN p.pronamespace = n.oid THEN p.proname || '(' || oidvectortypes(p.proargtypes) || ')' END
+  FROM pg_amproc ap
+  JOIN pg_depend d ON d.classid = 'pg_amproc'::regclass AND d.objid = ap.oid AND d.refclassid = 'pg_opclass'::regclass
+  JOIN pg_proc p ON p.oid = ap.amproc
+  JOIN pg_opclass c ON c.oid = d.refobjid JOIN pg_namespace n ON n.oid = c.opcnamespace
+  WHERE n.nspname = $1)
+SELECT c.opcname, a.amname, c.opcdefault, format_type(c.opcintype, NULL), f.opfname,
+       f.opfnamespace = c.opcnamespace,
+       CASE c.opckeytype WHEN 0 THEN '' ELSE format_type(c.opckeytype, NULL) END,
+       COALESCE((SELECT string_agg(m.item, ', ' ORDER BY m.kind, m.number, m.item) FROM m WHERE m.class = c.oid), ''),
+       COALESCE((SELECT string_agg(DISTINCT m.uses, E'\n') FROM m WHERE m.class = c.oid), '')
+FROM pg_opclass c JOIN pg_am a ON a.oid = c.opcmethod JOIN pg_opfamily f ON f.oid = c.opcfamily
+JOIN pg_namespace n ON n.oid = c.opcnamespace
+WHERE n.nspname = $1 AND NOT EXISTS (
+  SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_opclass'::regclass AND x.objid = c.oid AND x.deptype = 'e')
+ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
+		c := &schemycro.OperatorClass{}
+		var isDefault, ownFamily bool
+		var typ, family, storage, items, uses string
+		if err := rows.Scan(&c.Name, &c.Method, &isDefault, &typ, &family, &ownFamily, &storage, &items, &uses); err != nil {
+			return err
+		}
+		def := "CREATE OPERATOR CLASS " + quoteIdent(c.Name)
+		if isDefault {
+			def += " DEFAULT"
+		}
+		def += " FOR TYPE " + typ + " USING " + c.Method + " FAMILY " + quoteIdent(family) + " AS " + items
+		if storage != "" {
+			def += ", STORAGE " + storage
+		}
+		c.Def, c.Functions = def, lines(uses)
+		if ownFamily {
+			f := &schemycro.OperatorFamily{Name: family, Method: c.Method}
+			c.Functions = append(c.Functions, f.Signature())
+		}
+		slices.Sort(c.Functions)
+		s.OperatorClasses = append(s.OperatorClasses, c)
+		return nil
+	})
+}
+
+// lines splits s into its lines, or returns nil if s is empty.
+func lines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// withOperators returns a copy of s whose functions include, for the planner, one function for
+// each operator, operator class and operator family of s, with its Signature, its definition,
+// and what it uses, and that CREATE OR REPLACE never changes, so that the plan creates each
+// after what it uses and before what uses it, drops it in the reverse order, and drops and
+// creates it again with what uses it when it changes. It adds the statements that drop them to
+// drop, by signature.
+func withOperators(s *schemycro.Schema, drop map[string]string) *schemycro.Schema {
+	out := *s
+	out.Functions = slices.Clone(s.Functions)
+	add := func(sig, def, stmt string, fns []string) {
+		name, args, _ := strings.Cut(strings.TrimSuffix(sig, ")"), "(")
+		out.Functions = append(out.Functions, &schemycro.Function{Name: name, Args: args, Def: def, Returns: def, Functions: fns})
+		drop[sig] = stmt
+	}
+	for _, f := range s.OperatorFamilies {
+		add(f.Signature(), f.Def, "DROP OPERATOR FAMILY "+quoteIdent(f.Name)+" USING "+f.Method, nil)
+	}
+	for _, o := range s.Operators {
+		add(o.Signature(), o.Def, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.Functions)
+	}
+	for _, c := range s.OperatorClasses {
+		add(c.Signature(), c.Def, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.Functions)
+	}
+	return &out
+}

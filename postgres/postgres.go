@@ -308,6 +308,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectCollations(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectOperators(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -459,8 +462,8 @@ func own(alias string) string {
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
-// and foreign tables, types of its own (enums, domains, and others), operators,
-// operator classes and families, text search objects, conversions; tables with inheritance; and columns of materialized views with a storage, compression,
+// and foreign tables, types of its own (enums, domains, and others), the members of an operator
+// family that belong to none of its classes, text search objects, conversions; tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
 // columns are read.
 func unsupported(ctx context.Context, q querier, name string) error {
@@ -484,20 +487,18 @@ SELECT kind, object FROM (
     AND NOT EXISTS (
       SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
   UNION ALL
-  SELECT 'operator', o.oprname::text
-  FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_operator'::regclass AND x.objid = o.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'operator class', o.opcname::text
-  FROM pg_opclass o JOIN pg_namespace n ON n.oid = o.opcnamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_opclass'::regclass AND x.objid = o.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'operator family', o.opfname::text
+  SELECT 'operator family member', o.opfname::text
   FROM pg_opfamily o JOIN pg_namespace n ON n.oid = o.opfnamespace
   WHERE n.nspname = $1 AND NOT EXISTS (
     SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_opfamily'::regclass AND x.objid = o.oid AND x.deptype = 'e')
+    AND (EXISTS (
+      SELECT 1 FROM pg_amop m WHERE m.amopfamily = o.oid AND NOT EXISTS (
+        SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_amop'::regclass AND x.objid = m.oid
+          AND x.refclassid = 'pg_opclass'::regclass))
+    OR EXISTS (
+      SELECT 1 FROM pg_amproc m WHERE m.amprocfamily = o.oid AND NOT EXISTS (
+        SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_amproc'::regclass AND x.objid = m.oid
+          AND x.refclassid = 'pg_opclass'::regclass)))
   UNION ALL
   SELECT 'text search configuration', o.cfgname::text
   FROM pg_ts_config o JOIN pg_namespace n ON n.oid = o.cfgnamespace
