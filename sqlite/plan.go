@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+
+package sqlite
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/mycroblog/schemycro"
+)
+
+// Plan implements schemycro.Dialect. A table whose only changes are new columns that ALTER TABLE
+// ... ADD COLUMN can add, and indexes, gets those statements; the columns are added as written.
+// Any other change of a table rebuilds it with the procedure of
+// https://www.sqlite.org/lang_altertable.html#otheralter: create the new table under a scratch
+// name from the desired statement, copy the rows of the columns both tables have, drop the old
+// table, rename the new one, and create its indexes. Apply runs the plan with the foreign keys
+// unenforced and checks them before it commits.
+//
+// The statements run in this order: drop the indexes that change or go, drop the tables that go,
+// create, rebuild, and add columns to tables, then create the indexes.
+func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
+	changes := schemycro.Diff(cur, des)
+	byTable := map[string][]schemycro.Change{}
+	var order []string
+	for _, c := range changes {
+		if _, ok := byTable[c.Table]; !ok {
+			order = append(order, c.Table)
+		}
+		byTable[c.Table] = append(byTable[c.Table], c)
+	}
+	var dropIdx, dropTables, tables, addIdx []string
+	for _, name := range order {
+		cs := byTable[name]
+		ct, dt := cur.Table(name), des.Table(name)
+		switch {
+		case ct == nil:
+			tables = append(tables, dt.SQL)
+			for _, i := range dt.Indexes {
+				addIdx = append(addIdx, i.SQL)
+			}
+			continue
+		case dt == nil:
+			dropTables = append(dropTables, "DROP TABLE "+quoteIdent(name))
+			continue
+		}
+		if rebuild(cs, dt) {
+			stmts, err := rebuildTable(ct, dt)
+			if err != nil {
+				return nil, err
+			}
+			tables = append(tables, stmts...)
+			for _, i := range dt.Indexes {
+				addIdx = append(addIdx, i.SQL)
+			}
+			continue
+		}
+		for _, c := range cs {
+			switch c.Kind {
+			case schemycro.DropIndex:
+				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(c.Object))
+			case schemycro.ChangeIndex, schemycro.ChangeUniqueIndex:
+				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(c.Object))
+				addIdx = append(addIdx, dt.Index(c.Object).SQL)
+			case schemycro.AddIndex, schemycro.AddUniqueIndex:
+				addIdx = append(addIdx, dt.Index(c.Object).SQL)
+			}
+		}
+		for _, col := range dt.Columns {
+			if ct.Column(col.Name) == nil {
+				tables = append(tables, "ALTER TABLE "+quoteIdent(name)+" ADD COLUMN "+col.SQL)
+			}
+		}
+	}
+	return &schemycro.Plan{Changes: changes, Statements: slices.Concat(dropIdx, dropTables, tables, addIdx)}, nil
+}
+
+// rebuild reports whether the changes cs of the table dt need the table rebuilt: any change
+// other than an index or a column that ALTER TABLE ... ADD COLUMN can add, with the CHECK and
+// foreign-key constraints written on that column.
+func rebuild(cs []schemycro.Change, dt *schemycro.Table) bool {
+	added := map[string]bool{}
+	for _, c := range cs {
+		if c.Kind == schemycro.AddColumn {
+			added[c.Object] = true
+		}
+	}
+	for _, c := range cs {
+		switch c.Kind {
+		case schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex, schemycro.ChangeIndex, schemycro.ChangeUniqueIndex:
+		case schemycro.AddColumn:
+			if !addable(dt, dt.Column(c.Object)) {
+				return true
+			}
+		case schemycro.AddCheck, schemycro.AddForeignKey:
+			k := dt.Constraint(constraintKey(dt, c))
+			if k == nil || k.Column == "" || !added[k.Column] {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// constraintKey finds the key of the constraint of dt that the change c adds.
+func constraintKey(dt *schemycro.Table, c schemycro.Change) string {
+	for _, k := range dt.Constraints {
+		if k.Def == c.To && (k.Name == c.Object || k.Column == c.Object) {
+			return k.Key()
+		}
+	}
+	return ""
+}
+
+// addable reports whether ALTER TABLE ... ADD COLUMN can add the column c of dt
+// (https://www.sqlite.org/lang_altertable.html#altertabaddcol): it is not a primary key or
+// unique; its default is not CURRENT_TIME, CURRENT_DATE, CURRENT_TIMESTAMP, or an expression in
+// parentheses; a NOT NULL column has a default other than NULL; a foreign key has none; and it
+// is not a stored generated column.
+func addable(dt *schemycro.Table, c *schemycro.Column) bool {
+	for _, k := range dt.Constraints {
+		if k.Column == c.Name && (k.Kind == schemycro.PrimaryKey || k.Kind == schemycro.Unique) {
+			return false
+		}
+		if k.Column == c.Name && k.Kind == schemycro.ForeignKey && c.Default != "" && c.Default != "null" {
+			return false
+		}
+	}
+	switch {
+	case c.Generated != "":
+		return !c.GeneratedStored
+	case strings.HasPrefix(c.Default, "("), c.Default == "current_time", c.Default == "current_date", c.Default == "current_timestamp":
+		return false
+	case c.NotNull && (c.Default == "" || c.Default == "null"):
+		return false
+	}
+	return true
+}
+
+// rebuildTable returns the statements that rebuild the table ct as dt.
+func rebuildTable(ct, dt *schemycro.Table) ([]string, error) {
+	tmp := "schemycro_new_" + dt.Name
+	parsed, err := parseCreateTable(dt.SQL)
+	if err != nil {
+		return nil, fmt.Errorf("table %s: %w", dt.Name, err)
+	}
+	create := dt.SQL[:parsed.name.start] + quoteIdent(tmp) + dt.SQL[parsed.name.end:]
+	var cols []string
+	for _, c := range dt.Columns {
+		if ct.Column(c.Name) != nil && c.Generated == "" {
+			cols = append(cols, quoteIdent(c.Name))
+		}
+	}
+	stmts := []string{create}
+	if len(cols) > 0 {
+		list := strings.Join(cols, ", ")
+		stmts = append(stmts, "INSERT INTO "+quoteIdent(tmp)+" ("+list+") SELECT "+list+" FROM "+quoteIdent(dt.Name))
+	}
+	return append(stmts,
+		"DROP TABLE "+quoteIdent(dt.Name),
+		"ALTER TABLE "+quoteIdent(tmp)+" RENAME TO "+quoteIdent(dt.Name),
+	), nil
+}

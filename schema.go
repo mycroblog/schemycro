@@ -67,7 +67,7 @@ func (t *Table) Index(name string) *Index {
 // Column is a column of a table.
 type Column struct {
 	Name string
-	// Type is the column's type: format_type on PostgreSQL, the declared type in lower case on
+	// Type is the column's type: format_type on PostgreSQL, the normalized declared type on
 	// SQLite.
 	Type    string
 	NotNull bool
@@ -83,7 +83,7 @@ type Column struct {
 	// fields and the column's constraints do not represent, such as a conflict clause. It is
 	// empty on PostgreSQL.
 	Def string
-	// SQL is, on SQLite, the column definition as written, without the name, used to add the
+	// SQL is, on SQLite, the column definition as written, name included, used to add the
 	// column. It is empty on PostgreSQL.
 	SQL string
 }
