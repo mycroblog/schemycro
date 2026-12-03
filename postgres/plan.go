@@ -42,8 +42,9 @@ import (
 //     add the others;
 //  7. the other tables that stay get their ALTER TABLE: what step 3 removed is put back, and the
 //     stored generated columns and the checks that call a function whose body changed are
-//     computed and checked again; then the domains set and add their defaults, NOT NULL and
-//     checks, and the sequences take the owners that change;
+//     computed and checked again; then the columns made identity columns have their sequences
+//     set after their values (see identities), the domains set and add their defaults, NOT NULL
+//     and checks, and the sequences take the owners that change;
 //  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
 //     one ALTER TABLE for its options and those of its columns, its replica identity and its
 //     row-level security, and
@@ -170,6 +171,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			stmts = append(stmts, alterStmt(t.Name, a))
 		}
 	}
+	stmts = append(stmts, p.identities()...)
 	stmts = append(stmts, lastDomains...)
 	stmts = append(stmts, lastOwners...)
 	stmts = append(stmts, addIdx...)
@@ -731,11 +733,15 @@ func alterTable(ct, dt *schemycro.Table, regen, recheck map[string]bool) []strin
 	return slices.Concat(drop, cols, add, addCons)
 }
 
-// columnAttrs returns the actions that change the type, collation, nullability, and default of
-// the column cc into dc.
+// columnAttrs returns the actions that change the identity, type, collation, nullability, and
+// default of the column cc into dc. An identity goes first and comes last, after the default it
+// replaces and the NOT NULL it needs (see identities for where its sequence starts).
 func columnAttrs(cc, dc *schemycro.Column) []string {
 	var cols []string
 	col := "ALTER COLUMN " + quoteIdent(dc.Name) + " "
+	if cc.Identity != "" && dc.Identity == "" {
+		cols = append(cols, col+"DROP IDENTITY")
+	}
 	defaultDone := false
 	if cc.Type != dc.Type || cc.Collation != dc.Collation {
 		// A collation clause only where it is needed: when the type changes, the column
@@ -770,6 +776,16 @@ func columnAttrs(cc, dc *schemycro.Column) []string {
 		} else {
 			cols = append(cols, col+"DROP DEFAULT")
 		}
+	}
+	switch {
+	case cc.Identity == "" && dc.Identity != "":
+		cols = append(cols, col+"ADD GENERATED "+dc.Identity+" AS IDENTITY ("+dc.IdentityOptions+")")
+	case cc.Identity != "" && dc.Identity != "" && (cc.Identity != dc.Identity || cc.IdentityOptions != dc.IdentityOptions):
+		set := col + "SET GENERATED " + dc.Identity
+		for _, o := range sequenceOption.FindAllString(dc.IdentityOptions, -1) {
+			set += " SET " + o
+		}
+		cols = append(cols, set)
 	}
 	return cols
 }
@@ -834,6 +850,8 @@ func columnDef(c *schemycro.Column) string {
 		b.WriteString(" GENERATED ALWAYS AS (" + c.Generated + ") VIRTUAL")
 	case c.Default != "":
 		b.WriteString(" DEFAULT " + c.Default)
+	case c.Identity != "":
+		b.WriteString(" GENERATED " + c.Identity + " AS IDENTITY (" + c.IdentityOptions + ")")
 	}
 	if c.NotNull {
 		b.WriteString(" NOT NULL")

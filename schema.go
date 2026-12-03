@@ -325,6 +325,12 @@ type Column struct {
 	Generated string
 	// GeneratedStored reports whether a generated column is stored rather than virtual.
 	GeneratedStored bool
+	// Identity is, on PostgreSQL, "ALWAYS" or "BY DEFAULT" for an identity column, or empty.
+	Identity string
+	// IdentityOptions are the options of an identity column's sequence other than its type,
+	// such as "INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1 NO CYCLE".
+	// Its current value is state, not schema: it is neither read nor compared.
+	IdentityOptions string
 	// Uses lists, on PostgreSQL, the columns of the table that the expression of a generated
 	// column reads, from pg_depend. PostgreSQL refuses to change their type while the generated
 	// column exists. Diff ignores it, as the expression determines it.

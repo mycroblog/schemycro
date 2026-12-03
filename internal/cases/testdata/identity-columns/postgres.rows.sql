@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: MIT
+INSERT INTO a VALUES (5, 1), (9, 2);
+INSERT INTO d (n) VALUES (1);
+INSERT INTO c (n) VALUES (1);
+INSERT INTO r (n) VALUES (1);
+INSERT INTO s VALUES (3, 1);

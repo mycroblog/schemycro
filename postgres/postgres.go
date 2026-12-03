@@ -166,6 +166,12 @@ WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' ORDER BY c.relname`, n
 	err = scan(ctx, q, `
 SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
        COALESCE(pg_get_expr(d.adbin, d.adrelid), ''), a.attgenerated::text, a.attidentity::text,
+       COALESCE((SELECT 'INCREMENT BY ' || s.seqincrement || ' MINVALUE ' || s.seqmin || ' MAXVALUE ' || s.seqmax ||
+                        ' START WITH ' || s.seqstart || ' CACHE ' || s.seqcache ||
+                        CASE WHEN s.seqcycle THEN ' CYCLE' ELSE ' NO CYCLE' END
+                 FROM pg_depend di JOIN pg_sequence s ON s.seqrelid = di.objid
+                 WHERE di.classid = 'pg_class'::regclass AND di.refclassid = 'pg_class'::regclass
+                   AND di.refobjid = a.attrelid AND di.refobjsubid = a.attnum AND di.deptype = 'i'), ''),
        CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE '' END,
        CASE WHEN a.attstorage = t.typstorage THEN ''
          ELSE CASE a.attstorage WHEN 'p' THEN 'plain' WHEN 'e' THEN 'external' WHEN 'm' THEN 'main' ELSE 'extended' END
@@ -183,7 +189,7 @@ WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND a.attnum > 0 AND N
 ORDER BY c.relname, a.attnum`, name, func(rows *sql.Rows) error {
 		var table, generated, identity, parameters string
 		c := &schemycro.Column{}
-		err := rows.Scan(&table, &c.Name, &c.Type, &c.NotNull, &c.Default, &generated, &identity, &c.Collation,
+		err := rows.Scan(&table, &c.Name, &c.Type, &c.NotNull, &c.Default, &generated, &identity, &c.IdentityOptions, &c.Collation,
 			&c.Storage, &c.Compression, &c.Statistics, &parameters)
 		if err != nil {
 			return err
@@ -191,8 +197,11 @@ ORDER BY c.relname, a.attnum`, name, func(rows *sql.Rows) error {
 		if parameters != "" {
 			c.Parameters = strings.Split(parameters, "\n")
 		}
-		if identity != "" {
-			return &schemycro.UnsupportedError{Kind: "identity column", Name: table + "." + c.Name}
+		switch identity {
+		case "a":
+			c.Identity = "ALWAYS"
+		case "d":
+			c.Identity = "BY DEFAULT"
 		}
 		if generated != "" {
 			c.Generated, c.GeneratedStored, c.Default = c.Default, generated == "s", ""
@@ -481,8 +490,7 @@ func own(alias string) string {
 // (enums, and others), range types with a canonical function, the members of an operator
 // family that belong to none of its classes, text search parsers and templates, conversions;
 // tables with inheritance; and columns of materialized views with a storage, compression,
-// statistics target or options other than the default. Identity columns are found as the
-// columns are read.
+// statistics target or options other than the default.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
 	err := scan(ctx, q, `
@@ -580,3 +588,6 @@ func scan(ctx context.Context, q querier, query, name string, row func(*sql.Rows
 // NUL makes the statement fail. PostgreSQL cuts an identifier longer than 63 bytes;
 // the names schemycro quotes come from the catalog, where they are already cut.
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+
+// quoteLiteral quotes s as a string literal.
+func quoteLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

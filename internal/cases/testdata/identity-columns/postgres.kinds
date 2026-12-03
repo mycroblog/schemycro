@@ -1,0 +1,9 @@
+add column
+add identity
+add table
+change column default
+change column type
+change identity
+drop column not null
+drop identity
+set column not null
