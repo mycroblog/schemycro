@@ -159,9 +159,16 @@ type View struct {
 	// Options are PostgreSQL's view options (such as "check_option=local" or
 	// "security_barrier=true"), sorted and joined by ", ". They are empty on SQLite.
 	Options string
+	// Columns are, on PostgreSQL, the view's columns with their names, types and collations,
+	// which tell whether CREATE OR REPLACE VIEW can change it. Diff ignores them, as the query
+	// determines them.
+	Columns []*Column
 	// Uses lists what the view reads: tables and views, and on PostgreSQL their columns. The
 	// planners order the plan by it. Diff ignores it, as the query determines it.
 	Uses []Use
+	// Restore lists, on PostgreSQL, the statements that give the view back its owner, its
+	// privileges and its comment after a plan drops and creates it again. Diff ignores it.
+	Restore []string
 	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
 	// It is empty on PostgreSQL.
 	SQL string

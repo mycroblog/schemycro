@@ -201,7 +201,6 @@ func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
 		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
-		{"view", "v", "CREATE TABLE t (id text); CREATE VIEW v AS SELECT id FROM t"},
 		{"materialized view", "v", "CREATE MATERIALIZED VIEW v AS SELECT 1 AS one"},
 		{"trigger", "t.tg", "CREATE TABLE t (id text); CREATE FUNCTION public.schemycro_test_noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION public.schemycro_test_noop()"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
@@ -269,5 +268,55 @@ func TestTypeChangeUnderGeneratedColumns(t *testing.T) {
 		if strings.Contains(s, `DROP COLUMN "unrelated"`) {
 			t.Errorf("a generated column that does not read the changed column is dropped:\n%s", s)
 		}
+	}
+}
+
+func TestRecreatedViewKeepsPrivilegesAndComment(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	// The owner's TRUNCATE is revoked, so that restoring the owner's default privileges would
+	// show.
+	name := schema(t, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
+CREATE VIEW v AS SELECT id, b FROM t;
+GRANT SELECT ON v TO PUBLIC;
+REVOKE TRUNCATE ON v FROM CURRENT_USER;
+COMMENT ON VIEW v IS 'it''s v'`)
+	// The privileges are compared as a set: their order in relacl has no meaning.
+	state := func() string {
+		t.Helper()
+		var s string
+		err := c.QueryRowContext(ctx, `
+SELECT concat_ws(' | ', (SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(relacl) a),
+  pg_get_userbyid(relowner), obj_description(oid, 'pg_class'))
+FROM pg_class WHERE relname = 'v' AND relnamespace = $1::regnamespace`, name).Scan(&s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	d := postgres.New(name)
+	// Renaming a column of the view makes the plan drop it and create it again.
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id text PRIMARY KEY, b text);
+CREATE VIEW v AS SELECT id, b AS body FROM t`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Statements, `DROP VIEW "v"`) {
+		t.Fatalf("the plan does not drop the view:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatal(err)
+	}
+	if after := state(); after != before {
+		t.Errorf("after the plan: %s, want %s\nplan:\n%s", after, before, strings.Join(p.Statements, ";\n"))
 	}
 }
