@@ -126,13 +126,35 @@ func inspect(ctx context.Context, q querier, name string) (*schemycro.Schema, er
 	}
 	s := &schemycro.Schema{Name: name}
 	tables := map[string]*schemycro.Table{}
+	// The storage parameters are sorted and joined in SQL, as database/sql scans no arrays.
 	err := scan(ctx, q, `
-SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+SELECT c.relname, c.relpersistence = 'u',
+       COALESCE((SELECT string_agg(o, E'\n' ORDER BY o COLLATE "C") FROM (
+         SELECT unnest(c.reloptions) AS o UNION ALL SELECT 'toast.' || unnest(tc.reloptions)) p), ''),
+       CASE c.relreplident WHEN 'f' THEN 'full' WHEN 'n' THEN 'nothing'
+         WHEN 'i' THEN 'index ' || COALESCE((SELECT i.relname::text FROM pg_index x
+           JOIN pg_class i ON i.oid = x.indexrelid WHERE x.indrelid = c.oid AND x.indisreplident), '')
+         ELSE '' END
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid
 WHERE n.nspname = $1 AND c.relkind = 'r' ORDER BY c.relname`, name, func(rows *sql.Rows) error {
 		t := &schemycro.Table{}
-		if err := rows.Scan(&t.Name); err != nil {
+		var parameters string
+		if err := rows.Scan(&t.Name, &t.Unlogged, &parameters, &t.ReplicaIdentity); err != nil {
 			return err
 		}
+		if parameters != "" {
+			t.Parameters = strings.Split(parameters, "\n")
+		}
+		var options []string
+		if t.Unlogged {
+			options = append(options, "unlogged")
+		}
+		options = append(options, t.Parameters...)
+		if t.ReplicaIdentity != "" {
+			options = append(options, "replica identity "+t.ReplicaIdentity)
+		}
+		t.Options = strings.Join(options, ", ")
 		s.Tables = append(s.Tables, t)
 		tables[t.Name] = t
 		return nil
@@ -144,7 +166,13 @@ WHERE n.nspname = $1 AND c.relkind = 'r' ORDER BY c.relname`, name, func(rows *s
 	err = scan(ctx, q, `
 SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
        COALESCE(pg_get_expr(d.adbin, d.adrelid), ''), a.attgenerated::text, a.attidentity::text,
-       CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE '' END
+       CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE '' END,
+       CASE WHEN a.attstorage = t.typstorage THEN ''
+         ELSE CASE a.attstorage WHEN 'p' THEN 'plain' WHEN 'e' THEN 'external' WHEN 'm' THEN 'main' ELSE 'extended' END
+       END,
+       CASE a.attcompression WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' ELSE '' END,
+       COALESCE(a.attstattarget::text, ''),
+       COALESCE((SELECT string_agg(o, E'\n' ORDER BY o COLLATE "C") FROM unnest(a.attoptions) o), '')
 FROM pg_attribute a
 JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -153,10 +181,15 @@ LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 LEFT JOIN pg_collation co ON co.oid = a.attcollation
 WHERE n.nspname = $1 AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`, name, func(rows *sql.Rows) error {
-		var table, generated, identity string
+		var table, generated, identity, parameters string
 		c := &schemycro.Column{}
-		if err := rows.Scan(&table, &c.Name, &c.Type, &c.NotNull, &c.Default, &generated, &identity, &c.Collation); err != nil {
+		err := rows.Scan(&table, &c.Name, &c.Type, &c.NotNull, &c.Default, &generated, &identity, &c.Collation,
+			&c.Storage, &c.Compression, &c.Statistics, &parameters)
+		if err != nil {
 			return err
+		}
+		if parameters != "" {
+			c.Parameters = strings.Split(parameters, "\n")
 		}
 		if identity != "" {
 			return &schemycro.UnsupportedError{Kind: "identity column", Name: table + "." + c.Name}
@@ -408,9 +441,9 @@ WHERE n.nspname = $1 AND c.relkind IN ('v', 'm') ORDER BY 1, 2, 3`, s.Name, func
 // the library does not handle, other than the members of an extension: sequences, partitioned
 // and foreign tables, types of its own (enums, domains, and others), collations, operators,
 // operator classes and families, text search objects, conversions, extended statistics,
-// policies, rules other than a view's own; tables with row-level security, inheritance, no
-// logging, storage parameters or a replica identity other than the default; and columns with a
-// storage, compression, statistics target or options other than the default. Identity columns
+// policies, rules other than a view's own; tables with row-level security or inheritance; and
+// columns of materialized views with a storage, compression, statistics target or options other
+// than the default. Identity columns
 // and exclusion constraints are found as the columns and constraints are read.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
@@ -492,14 +525,10 @@ SELECT kind, object FROM (
   WHERE n.nspname = $1 AND rw.rulename <> '_RETURN'
   UNION ALL
   SELECT k.kind, c.relname::text
-  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  LEFT JOIN pg_class toast ON toast.oid = c.reltoastrelid,
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
   LATERAL (VALUES
     ('row-level security', c.relrowsecurity OR c.relforcerowsecurity),
-    ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid)),
-    ('unlogged table', c.relpersistence = 'u'),
-    ('storage parameters', c.reloptions IS NOT NULL OR toast.reloptions IS NOT NULL),
-    ('replica identity', c.relreplident <> 'd')
+    ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid))
   ) AS k(kind, found)
   WHERE n.nspname = $1 AND c.relkind = 'r' AND k.found
   UNION ALL
@@ -512,7 +541,7 @@ SELECT kind, object FROM (
     ('column statistics target', a.attstattarget IS NOT NULL),
     ('column options', a.attoptions IS NOT NULL)
   ) AS k(kind, found)
-  WHERE n.nspname = $1 AND c.relkind IN ('r', 'm') AND a.attnum > 0 AND NOT a.attisdropped AND k.found
+  WHERE n.nspname = $1 AND c.relkind = 'm' AND a.attnum > 0 AND NOT a.attisdropped AND k.found
 ) o ORDER BY kind, object LIMIT 1`, name, func(rows *sql.Rows) error {
 		found = &schemycro.UnsupportedError{}
 		return rows.Scan(&found.Kind, &found.Name)

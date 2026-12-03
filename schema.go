@@ -64,9 +64,18 @@ type Table struct {
 	Constraints []*Constraint
 	Indexes     []*Index
 	Triggers    []*Trigger
-	// Options are SQLite's table options ("strict", "without rowid"), lower case, sorted, and
-	// joined by ", ". They are empty on PostgreSQL.
+	// Options are the table's options joined by ", ": on SQLite, "strict" and "without rowid",
+	// lower case and sorted; on PostgreSQL, "unlogged", Parameters, and "replica identity" with
+	// ReplicaIdentity. Diff compares them.
 	Options string
+	// Unlogged reports, on PostgreSQL, whether the table is unlogged.
+	Unlogged bool
+	// Parameters are, on PostgreSQL, the table's storage parameters as name=value, those of its
+	// TOAST table prefixed with "toast.", sorted.
+	Parameters []string
+	// ReplicaIdentity is, on PostgreSQL, the table's replica identity when it is not the default:
+	// "full", "nothing", or "index" and the name of the index. It is empty for the default.
+	ReplicaIdentity string
 	// SQL is SQLite's CREATE TABLE statement as stored in sqlite_schema. It is empty on
 	// PostgreSQL.
 	SQL string
@@ -126,6 +135,11 @@ type Column struct {
 	// Functions lists, on PostgreSQL, the signatures (see Function.Signature) of the schema's
 	// functions that the column's default or generation expression calls. Diff ignores it.
 	Functions []string
+	// Storage, Compression and Statistics are, on PostgreSQL, the column's storage ("plain",
+	// "external", "extended", "main"), compression method and statistics target when they are
+	// not the default, and Parameters its options (SET (...)) as name=value, sorted.
+	Storage, Compression, Statistics string
+	Parameters                       []string
 	// Def holds, on SQLite, the normalized clauses of the column definition that the other
 	// fields and the column's constraints do not represent, such as a conflict clause. It is
 	// empty on PostgreSQL.

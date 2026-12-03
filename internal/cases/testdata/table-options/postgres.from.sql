@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT
+CREATE TABLE t (id text PRIMARY KEY, a text STORAGE EXTERNAL COMPRESSION pglz, c text STORAGE EXTERNAL,
+  g text STORAGE EXTERNAL GENERATED ALWAYS AS (c || '!') STORED);
+ALTER TABLE t ALTER COLUMN a SET STATISTICS 500, ALTER COLUMN a SET (n_distinct = 10);
+CREATE TABLE u (id integer, b text) WITH (fillfactor = 70, toast.autovacuum_enabled = false);
+ALTER TABLE u REPLICA IDENTITY FULL;
+CREATE UNLOGGED TABLE l (id integer);
+CREATE TABLE ri (id integer PRIMARY KEY, a text NOT NULL);
+ALTER TABLE ri REPLICA IDENTITY USING INDEX ri_pkey;
