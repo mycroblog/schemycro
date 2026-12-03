@@ -1,5 +1,9 @@
 # schemycro
 
+[![CI](https://github.com/mycroblog/schemycro/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mycroblog/schemycro/actions/workflows/ci.yml?query=branch%3Amain)
+[![Go Reference](https://pkg.go.dev/badge/github.com/mycroblog/schemycro.svg)](https://pkg.go.dev/github.com/mycroblog/schemycro)
+[![Version](https://img.shields.io/github/v/tag/mycroblog/schemycro?sort=semver&label=version)](https://github.com/mycroblog/schemycro/tags)
+
 Declarative schema management for SQLite and PostgreSQL in Go. You declare the schema you want as SQL.
 schemycro brings a database to it without migration files: it inspects, diffs, plans and applies the changes.
 
