@@ -414,4 +414,7 @@ func insertDefaults(table string) string {
 	return "INSERT INTO " + quoteIdent(table) + " DEFAULT VALUES"
 }
 
+// quoteIdent returns s as a quoted identifier: in double quotes, each double quote doubled, so
+// that the database reads it as exactly s and nothing after it (FuzzQuoteIdent). A name holding
+// NUL makes the statement fail.
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
