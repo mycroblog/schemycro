@@ -126,6 +126,13 @@ const (
 	// ChangePolicy changes a row-level security policy.
 	ChangePolicy ChangeKind = "change policy"
 
+	// AddRule adds a rule to a table or a view.
+	AddRule ChangeKind = "add rule"
+	// DropRule drops a rule.
+	DropRule ChangeKind = "drop rule"
+	// ChangeRule changes a rule.
+	ChangeRule ChangeKind = "change rule"
+
 	// AddTrigger adds a trigger to a table or a view.
 	AddTrigger ChangeKind = "add trigger"
 	// DropTrigger drops a trigger.
@@ -157,8 +164,8 @@ type Change struct {
 	// Table is the table, the view or the materialized view the change is about, or the
 	// signature of the function (see Function.Signature).
 	Table string
-	// Object is the column, constraint, index, statistics object, policy, or trigger the change
-	// is about: a constraint's name, or the column of an unnamed SQLite column constraint. It is
+	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
+	// change is about: a constraint's name, or the column of an unnamed SQLite column constraint. It is
 	// empty for a change of the table itself and for an unnamed SQLite table constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
@@ -229,8 +236,10 @@ func Diff(current, desired *Schema) []Change {
 			out = append(out, Change{Kind: AddView, Table: dv.Name, To: viewDef(dv)})
 		case viewDef(cv) != viewDef(dv):
 			out = append(out, Change{Kind: ChangeView, Table: dv.Name, From: viewDef(cv), To: viewDef(dv)})
+			out = append(out, diffRules(dv.Name, cv.Rules, dv.Rules)...)
 			out = append(out, diffTriggers(dv.Name, cv.Triggers, dv.Triggers)...)
 		default:
+			out = append(out, diffRules(dv.Name, cv.Rules, dv.Rules)...)
 			out = append(out, diffTriggers(dv.Name, cv.Triggers, dv.Triggers)...)
 		}
 	}
@@ -335,6 +344,7 @@ func diffTable(ct, dt *Table) []Change {
 		out = append(out, Change{Kind: ChangeRowSecurity, Table: dt.Name, From: rs, To: rowSecurity(dt)})
 	}
 	out = append(out, diffPolicies(dt.Name, ct.Policies, dt.Policies)...)
+	out = append(out, diffRules(dt.Name, ct.Rules, dt.Rules)...)
 	return append(out, diffTriggers(dt.Name, ct.Triggers, dt.Triggers)...)
 }
 
@@ -440,6 +450,25 @@ func diffIndexes(on string, current, desired []*Index) []Change {
 }
 
 // diffTriggers lists the changes between the triggers of the table or view named on.
+// diffRules lists the changes between the rules of the table or view named on.
+func diffRules(on string, current, desired []*Rule) []Change {
+	var out []Change
+	for _, c := range current {
+		if findRule(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropRule, Table: on, Object: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		switch c := findRule(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddRule, Table: on, Object: d.Name, To: d.Def})
+		case c.Def != d.Def:
+			out = append(out, Change{Kind: ChangeRule, Table: on, Object: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
+}
+
 func diffTriggers(on string, current, desired []*Trigger) []Change {
 	var out []Change
 	for _, c := range current {

@@ -302,6 +302,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectPolicies(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectRules(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -366,7 +369,7 @@ ORDER BY c.relname, a.attnum`, s.Name, func(rows *sql.Rows) error {
 		return err
 	}
 
-	// A view's rule depends on the relations and the columns it reads.
+	// The rule that defines a view's query depends on the relations and the columns it reads.
 	err = scan(ctx, q, `
 SELECT DISTINCT v.relname, r.relname, COALESCE(a.attname, '')
 FROM pg_rewrite rw
@@ -375,7 +378,8 @@ JOIN pg_namespace n ON n.oid = v.relnamespace
 JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid AND d.refclassid = 'pg_class'::regclass
 JOIN pg_class r ON r.oid = d.refobjid
 LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
-WHERE n.nspname = $1 AND `+own("v")+` AND v.relkind IN ('v', 'm') AND r.relnamespace = n.oid AND r.oid <> v.oid
+WHERE n.nspname = $1 AND `+own("v")+` AND v.relkind IN ('v', 'm') AND rw.rulename = '_RETURN'
+  AND r.relnamespace = n.oid AND r.oid <> v.oid
 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		var name string
 		var u schemycro.Use
@@ -453,8 +457,7 @@ func own(alias string) string {
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
 // and foreign tables, types of its own (enums, domains, and others), collations, operators,
-// operator classes and families, text search objects, conversions, rules other than a view's
-// own; tables with inheritance; and columns of materialized views with a storage, compression,
+// operator classes and families, text search objects, conversions; tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
 // columns are read.
 func unsupported(ctx context.Context, q querier, name string) error {
@@ -522,10 +525,6 @@ SELECT kind, object FROM (
   FROM pg_conversion o JOIN pg_namespace n ON n.oid = o.connamespace
   WHERE n.nspname = $1 AND NOT EXISTS (
     SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_conversion'::regclass AND x.objid = o.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'rule', c.relname || '.' || rw.rulename
-  FROM pg_rewrite rw JOIN pg_class c ON c.oid = rw.ev_class JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1 AND rw.rulename <> '_RETURN'
   UNION ALL
   SELECT k.kind, c.relname::text
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,

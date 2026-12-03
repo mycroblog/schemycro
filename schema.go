@@ -68,6 +68,8 @@ type Table struct {
 	Statistics []*Statistics
 	// Policies are the table's row-level security policies, on PostgreSQL.
 	Policies []*Policy
+	// Rules are the table's rules, on PostgreSQL.
+	Rules []*Rule
 	// RowSecurity and ForceRowSecurity report, on PostgreSQL, whether row-level security is
 	// enabled on the table, and whether it applies to the table's owner too.
 	RowSecurity, ForceRowSecurity bool
@@ -215,6 +217,8 @@ type Index struct {
 type View struct {
 	Name     string
 	Triggers []*Trigger
+	// Rules are, on PostgreSQL, the view's rules other than the one that defines its query.
+	Rules []*Rule
 	// Def is the view's query as the dialect reads it back: pg_get_viewdef on PostgreSQL, the
 	// normalized stored statement on SQLite.
 	Def string
@@ -250,6 +254,28 @@ type Statistics struct {
 	// functions its expressions call. Diff ignores them, as Def determines them.
 	Uses      []string
 	Functions []string
+}
+
+// Rule is a PostgreSQL rule (CREATE RULE) on a table or a view.
+type Rule struct {
+	Name string
+	// Def is pg_get_ruledef with the schema qualification of its table or view removed.
+	Def string
+	// Uses lists the tables and views of the schema, and their columns, that the rule reads,
+	// its own table or view included, and Functions the signatures of the schema's functions it
+	// calls. Diff ignores them, as Def determines them.
+	Uses      []Use
+	Functions []string
+}
+
+// findRule returns the rule of rules named name, or nil.
+func findRule(rules []*Rule, name string) *Rule {
+	for _, r := range rules {
+		if r.Name == name {
+			return r
+		}
+	}
+	return nil
 }
 
 // Policy is a PostgreSQL row-level security policy of a table.
