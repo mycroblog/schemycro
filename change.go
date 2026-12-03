@@ -121,6 +121,8 @@ const (
 	DropTrigger ChangeKind = "drop trigger"
 	// ChangeTrigger changes the definition of a trigger.
 	ChangeTrigger ChangeKind = "change trigger"
+	// ChangeTriggerEnabled changes when a PostgreSQL trigger fires: enables or disables it.
+	ChangeTriggerEnabled ChangeKind = "change trigger enabled"
 
 	// AddFunction adds a function or a procedure.
 	AddFunction ChangeKind = "add function"
@@ -397,6 +399,8 @@ func diffTriggers(on string, current, desired []*Trigger) []Change {
 			out = append(out, Change{Kind: AddTrigger, Table: on, Object: d.Name, To: d.Def})
 		case c.Def != d.Def:
 			out = append(out, Change{Kind: ChangeTrigger, Table: on, Object: d.Name, From: c.Def, To: d.Def})
+		case c.Enabled != d.Enabled:
+			out = append(out, Change{Kind: ChangeTriggerEnabled, Table: on, Object: d.Name, From: c.Enabled, To: d.Enabled})
 		}
 	}
 	return out

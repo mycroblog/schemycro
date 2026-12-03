@@ -103,8 +103,9 @@ nullability, default, collation, generation), a primary key, a unique constraint
 extended statistics (`AddStatistics`, `DropStatistics`, `ChangeStatistics`; PostgreSQL only), a view (`AddView`,
 `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
 `ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a
-trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`), or a function
-or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
+trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled`
+for `ENABLE`/`DISABLE`), or a function or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL
+only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), and adding or
@@ -126,8 +127,8 @@ changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`).
 - **Column order.** Columns are compared by name. A column added to an existing table goes last, whatever its place in
   the desired schema.
 - **Comments, ownership, and privileges** are not compared. A view created again keeps those of
-  the view itself, but not the comments and defaults of its columns. A PostgreSQL trigger created again is enabled and
-  has no comment.
+  the view itself, but not the comments and defaults of its columns. A PostgreSQL trigger created again keeps its
+  enabled state, but not its comment.
 - **A default, check, generated column, index or trigger that calls a function reading a view** that the plan drops
   and creates again: the plan drops and creates such functions with the views, so the change fails and rolls back.
 - **Views and functions of other schemas** that use the managed tables or functions are not dropped around a change:

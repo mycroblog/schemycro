@@ -271,6 +271,9 @@ type Trigger struct {
 	// SQL is SQLite's CREATE TRIGGER statement as stored in sqlite_schema, used to create the
 	// trigger. It is empty on PostgreSQL.
 	SQL string
+	// Enabled is, on PostgreSQL, when the trigger fires if not as by default: "disabled",
+	// "replica" or "always". It is empty for the default.
+	Enabled string
 	// Uses lists what the trigger uses: on SQLite, the tables and views its text names, its own
 	// included; on PostgreSQL, the columns of its table that its UPDATE OF and WHEN clauses
 	// name. The planners order the plan by it. Diff ignores it, as the definition determines it.
