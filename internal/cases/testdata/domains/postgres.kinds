@@ -1,0 +1,12 @@
+add domain
+drop domain
+change domain type
+change domain collation
+change domain default
+set domain not null
+drop domain not null
+add domain check
+drop domain check
+change domain check
+add column
+add table

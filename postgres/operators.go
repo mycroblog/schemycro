@@ -154,37 +154,43 @@ type standIns struct {
 }
 
 // withStandIns returns a copy of s whose functions include, for the planner, one function for
-// each operator, operator class and family, and text search dictionary and configuration of s,
+// each domain, operator, operator class and family, and text search dictionary and configuration
+// of s,
 // with its Signature and what it uses, so that the plan creates each after what it uses and
 // before what uses it, and drops it in the reverse order. Its Returns is what CREATE OR REPLACE
-// cannot change: all of an operator, class or family, which the plan drops and creates again
-// with what uses it when it changes; the template of a dictionary and the parser of a
+// cannot change: all of an operator, class or family, and the base type and collation of a
+// domain, which the plan drops and creates again with what uses it when they change; the template of a dictionary and the parser of a
 // configuration, which the plan otherwise changes in place (see alterTextSearch). It adds the
 // statements that create and drop them to in.
 func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	out := *s
 	out.Functions = slices.Clone(s.Functions)
-	add := func(sig, fixed string, create []string, drop string, fns []string) {
+	// def is what the plan compares, fixed what CREATE OR REPLACE cannot change.
+	add := func(sig, def, fixed string, create []string, drop string, fns []string) {
 		name, args, _ := strings.Cut(strings.TrimSuffix(sig, ")"), "(")
-		out.Functions = append(out.Functions, &schemycro.Function{
-			Name: name, Args: args, Def: strings.Join(create, ";\n"), Returns: fixed, Functions: fns,
-		})
+		out.Functions = append(out.Functions, &schemycro.Function{Name: name, Args: args, Def: def, Returns: fixed, Functions: fns})
 		in.create[sig], in.drop[sig] = create, drop
 	}
+	for _, d := range s.Domains {
+		// What ALTER DOMAIN changes is left out of what the plan compares (see alterDomains).
+		fixed := domainDef(d, false)
+		add(d.Signature(), fixed, fixed, []string{d.Def}, "DROP DOMAIN "+quoteIdent(d.Name), d.Functions)
+	}
 	for _, f := range s.OperatorFamilies {
-		add(f.Signature(), f.Def, []string{f.Def}, "DROP OPERATOR FAMILY "+quoteIdent(f.Name)+" USING "+f.Method, nil)
+		add(f.Signature(), f.Def, f.Def, []string{f.Def}, "DROP OPERATOR FAMILY "+quoteIdent(f.Name)+" USING "+f.Method, nil)
 	}
 	for _, o := range s.Operators {
-		add(o.Signature(), o.Def, []string{o.Def}, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.Functions)
+		add(o.Signature(), o.Def, o.Def, []string{o.Def}, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.Functions)
 	}
 	for _, c := range s.OperatorClasses {
-		add(c.Signature(), c.Def, []string{c.Def}, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.Functions)
+		add(c.Signature(), c.Def, c.Def, []string{c.Def}, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.Functions)
 	}
 	for _, d := range s.TextSearchDictionaries {
-		add(d.Signature(), "template "+d.Template, []string{d.Def}, "DROP TEXT SEARCH DICTIONARY "+quoteIdent(d.Name), nil)
+		add(d.Signature(), d.Def, "template "+d.Template, []string{d.Def}, "DROP TEXT SEARCH DICTIONARY "+quoteIdent(d.Name), nil)
 	}
 	for _, c := range s.TextSearchConfigurations {
-		add(c.Signature(), "parser "+c.Parser, append([]string{c.Def}, c.Mappings...),
+		create := append([]string{c.Def}, c.Mappings...)
+		add(c.Signature(), strings.Join(create, ";\n"), "parser "+c.Parser, create,
 			"DROP TEXT SEARCH CONFIGURATION "+quoteIdent(c.Name), c.Functions)
 	}
 	return &out

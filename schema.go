@@ -25,7 +25,30 @@ type Schema struct {
 	// Signature.
 	TextSearchDictionaries   []*TextSearchDictionary
 	TextSearchConfigurations []*TextSearchConfiguration
+	// Domains are the domains PostgreSQL's schema creates. They are empty on SQLite. The
+	// Functions lists of what uses one, columns of the domain included, hold its Signature.
+	Domains []*Domain
 }
+
+// Domain is a PostgreSQL domain.
+type Domain struct {
+	Name string
+	// Type is its base type, and Collation its collation when it is not that of its base type.
+	Type, Collation string
+	NotNull         bool
+	// Default is its default expression, or empty for none.
+	Default string
+	// Checks are its CHECK constraints, of kind Check.
+	Checks []*Constraint
+	// Def is the CREATE DOMAIN statement that creates it, with its default, NOT NULL and checks.
+	Def string
+	// Functions lists the signatures of the schema's functions its default and checks call, and
+	// of the domain it is based on. Diff ignores it.
+	Functions []string
+}
+
+// Signature identifies the domain, such as "domain email()".
+func (d *Domain) Signature() string { return "domain " + d.Name + "()" }
 
 // TextSearchDictionary is a PostgreSQL text search dictionary.
 type TextSearchDictionary struct {

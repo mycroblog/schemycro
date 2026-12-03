@@ -202,7 +202,6 @@ func TestUnsupported(t *testing.T) {
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
 		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
-		{"domain", "positive", "CREATE DOMAIN positive AS integer CHECK (VALUE > 0)"},
 		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
@@ -637,6 +636,38 @@ CREATE INDEX t_body ON t USING gin (to_tsvector('docs', body))`
 	}
 	if want := "'dog':2 'the':1"; words != want {
 		t.Errorf("t.words is %s, want %s", words, want)
+	}
+}
+
+func TestDomainChangesInPlace(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := func(domain string) string {
+		return domain + "; CREATE TABLE t (n note)"
+	}
+	name := schema(t, c, ddl("CREATE DOMAIN note AS text DEFAULT 'a' CHECK (VALUE <> '')"))
+	exec(t, c, "INSERT INTO "+name+".t VALUES ('hello')")
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), ddl("CREATE DOMAIN note AS text DEFAULT 'b' NOT NULL CHECK (VALUE <> 'x')"))
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	// The base type stays: the domain changes in place, and its column is left alone.
+	for _, stmt := range p.Statements {
+		if !strings.HasPrefix(stmt, `ALTER DOMAIN "note" `) {
+			t.Errorf("the plan runs %s; want only ALTER DOMAIN", stmt)
+		}
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
 	}
 }
 

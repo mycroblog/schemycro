@@ -12,9 +12,9 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's collations, operators, operator classes and families, text search dictionaries and configurations,
-  exclusion constraints, extended statistics, row-level security and policies, rules, table and column options,
-  materialized views, functions and procedures.
+  PostgreSQL's domains, collations, operators, operator classes and families, text search dictionaries and
+  configurations, exclusion constraints, extended statistics, row-level security and policies, rules, table and column
+  options, materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -101,6 +101,9 @@ err = d.Apply(ctx, conn, plan) // one transaction
   a function whose body changes is built again. Text search dictionaries and configurations are planned the same way,
   but one that keeps its template or parser is changed in place (`ALTER TEXT SEARCH DICTIONARY`, `... CONFIGURATION
   ... DROP/ADD MAPPING`), and then the indexes and stored generated columns that use it are built and computed again.
+  So are domains: a domain changes its default, `NOT NULL` and checks in place (`ALTER DOMAIN`), and one whose base
+  type or collation changes is dropped and created again, with its columns cast to the old base type before and back
+  after, and what uses it dropped and created again.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -122,7 +125,9 @@ rule (`AddRule`, `DropRule`, `ChangeRule`; PostgreSQL only), a collation (`AddCo
 an operator class (`AddOperatorClass`, `DropOperatorClass`, `ChangeOperatorClass`; PostgreSQL only), an operator
 family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a text search dictionary or configuration
 (`AddTextSearchDictionary`, `DropTextSearchDictionary`, `ChangeTextSearchDictionary`, `AddTextSearchConfiguration`,
-`DropTextSearchConfiguration`, `ChangeTextSearchConfiguration`; PostgreSQL only), a view (`AddView`, `DropView`,
+`DropTextSearchConfiguration`, `ChangeTextSearchConfiguration`; PostgreSQL only), a domain (`AddDomain`,
+`DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`,
+`DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck`; PostgreSQL only), a view (`AddView`, `DropView`,
 `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, which
 computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger on a table or a view
 (`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for `ENABLE`/`DISABLE`), or a
@@ -130,15 +135,16 @@ function or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreS
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or
-changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`), and changing a collation (`ChangeCollation`),
-which builds again the unique indexes and the constraints that use it.
+changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`), changing a collation (`ChangeCollation`),
+which builds again the unique indexes and the constraints that use it, and making a domain `NOT NULL` or adding or
+changing a check of one (`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`).
 `Change.Destructive` is true for dropping a table or a column.
 
 ## What it does not handle
 
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
-  included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
-  and range types), partitioned, foreign and inheriting tables, members of an operator family outside its classes
+  included), identity columns, aggregates and window functions, types of the schema's own other than domains (enums,
+  composite and range types), partitioned, foreign and inheriting tables, members of an operator family outside its classes
   (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and templates, conversions, and non-default storage,
   compression, statistics targets and options of the columns of materialized views. On SQLite: virtual tables.
   `Inspect` and `Desired` refuse them with an `UnsupportedError`.
