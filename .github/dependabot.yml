@@ -1,11 +1,16 @@
 # Weekly updates of the Go modules and the pinned GitHub Actions, one pull request each, with
-# Conventional Commits titles that the PR title check accepts.
+# Conventional Commits titles that the PR title check accepts. A version is proposed only once it
+# has been public for 7 days (30 for a major version), so that a compromised release is likely
+# found and pulled before it reaches main; security updates are not delayed.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     commit-message:
       prefix: build
       include: scope
@@ -16,6 +21,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     commit-message:
       prefix: ci
       include: scope
