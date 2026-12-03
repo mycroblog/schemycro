@@ -557,11 +557,12 @@ type Function struct {
 	Args string
 	// Procedure reports whether it is a procedure rather than a function.
 	Procedure bool
-	// Def is the statement that creates the function, as PostgreSQL reads it back.
+	// Def is the statement that creates the function, as PostgreSQL reads it back; for an
+	// aggregate, the CREATE OR REPLACE AGGREGATE statement built from its definition.
 	Def string
-	// Returns is the function's result type, and Params its parameters with their names,
-	// modes and defaults, as PostgreSQL writes them. They tell whether CREATE OR REPLACE can
-	// change the function. Diff ignores them, as Def holds them.
+	// Returns is the function's result type, followed for an aggregate by "aggregate" and its
+	// kind, and Params its parameters with their names, modes and defaults, as PostgreSQL writes
+	// them. They tell whether CREATE OR REPLACE can change the function. Diff ignores them, as Def holds them.
 	Returns string
 	Params  string
 	// Uses lists the tables and views of the schema the function depends on, and their columns,

@@ -204,7 +204,7 @@ func TestUnsupported(t *testing.T) {
 			"CREATE FUNCTION r_canonical(r) RETURNS r LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical'; " +
 			"CREATE TYPE r AS RANGE (SUBTYPE = integer, CANONICAL = r_canonical)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
-		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
+		{"window function", "rank1()", "CREATE FUNCTION rank1() RETURNS bigint LANGUAGE internal WINDOW AS 'window_row_number'"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
 		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
@@ -762,6 +762,40 @@ CREATE TABLE t (s span, ss span[], m span_multirange, CONSTRAINT t_s EXCLUDE USI
 	}
 	if want := `[1,5) {"[2,3)"} {[1,2),[4,6)}`; row != want {
 		t.Errorf("the row is %s, want %s", row, want)
+	}
+}
+
+func TestAggregateChanges(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	d := postgres.New(schema(t, c, ""))
+	const (
+		plain = "CREATE AGGREGATE a(integer) (SFUNC = int4pl, STYPE = integer"
+		rank  = `CREATE AGGREGATE a(VARIADIC "any" ORDER BY VARIADIC "any") (SFUNC = ordered_set_transition_multi, ` +
+			"STYPE = internal, FINALFUNC = rank_final, FINALFUNC_EXTRA"
+	)
+	for _, tc := range []struct{ from, to string }{
+		{plain + ")", plain + ", SSPACE = 100)"},
+		{plain + ")", plain + ", INITCOND = '0')"},
+		{plain + ")", plain + ", FINALFUNC = int4abs)"},
+		{plain + ")", plain + ", FINALFUNC_MODIFY = SHAREABLE)"},
+		{plain + ")", plain + ", MSFUNC = int4pl, MINVFUNC = int4mi, MSTYPE = integer)"},
+		{plain + ")", plain + ", SORTOP = >)"},
+		{plain + ")", plain + ", PARALLEL = SAFE)"},
+		{rank + ")", rank + ", HYPOTHETICAL)"},
+	} {
+		cur, err := d.Desired(ctx, c, tc.from)
+		if err != nil {
+			t.Fatalf("Desired: %v", err)
+		}
+		des, err := d.Desired(ctx, c, tc.to)
+		if err != nil {
+			t.Fatalf("Desired: %v", err)
+		}
+		changes := schemycro.Diff(cur, des)
+		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeFunction {
+			t.Errorf("%s: Diff = %v, want a change of the aggregate", tc.to, changes)
+		}
 	}
 }
 
