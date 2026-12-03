@@ -205,6 +205,14 @@ const (
 	// the values of its columns are cast, which can fail.
 	ChangeTypeAttribute ChangeKind = "change type attribute"
 
+	// AddRange adds a range type.
+	AddRange ChangeKind = "add range"
+	// DropRange drops a range type.
+	DropRange ChangeKind = "drop range"
+	// ChangeRange changes the definition of a range type; the plan drops it and creates it again,
+	// and casts the values of its columns to text and back, which can fail.
+	ChangeRange ChangeKind = "change range"
+
 	// AddRule adds a rule to a table or a view.
 	AddRule ChangeKind = "add rule"
 	// DropRule drops a rule.
@@ -242,7 +250,7 @@ type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
-	// domain, of the composite type, of the text search dictionary or configuration, or that of the operator, class or
+	// domain, of the composite type, of the range type, of the text search dictionary or configuration, or that of the operator, class or
 	// family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
@@ -301,6 +309,7 @@ func Diff(current, desired *Schema) []Change {
 	out = append(out, diffTextSearch(current, desired)...)
 	out = append(out, diffDomains(current.Domains, desired.Domains)...)
 	out = append(out, diffTypes(current.Types, desired.Types)...)
+	out = append(out, diffRanges(current.Ranges, desired.Ranges)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
 			out = append(out, Change{Kind: DropFunction, Table: cf.Signature(), From: cf.Def})
@@ -643,6 +652,34 @@ func diffTextSearch(current, desired *Schema) []Change {
 		dictionaries(current), dictionaries(desired))
 	return append(out, diff([3]ChangeKind{AddTextSearchConfiguration, DropTextSearchConfiguration, ChangeTextSearchConfiguration},
 		configurations(current), configurations(desired))...)
+}
+
+// diffRanges lists the changes between the range types of the schemas. A change's Table is the
+// range type's name.
+func diffRanges(current, desired []*RangeType) []Change {
+	find := func(rs []*RangeType, name string) *RangeType {
+		for _, r := range rs {
+			if r.Name == name {
+				return r
+			}
+		}
+		return nil
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropRange, Table: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddRange, Table: d.Name, To: d.Def})
+		case c.Def != d.Def:
+			out = append(out, Change{Kind: ChangeRange, Table: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
 }
 
 // diffTypes lists the changes between the composite types of the schemas. A change's Table is the

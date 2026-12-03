@@ -31,7 +31,35 @@ type Schema struct {
 	// Types are the composite types PostgreSQL's schema creates. They are empty on SQLite. The
 	// Functions lists of what uses one, columns of the type included, hold its Signature.
 	Types []*CompositeType
+	// Ranges are the range types PostgreSQL's schema creates. They are empty on SQLite. The
+	// Functions lists of what uses one, columns of the range type or of its multirange type
+	// included, hold its Signature.
+	Ranges []*RangeType
 }
+
+// RangeType is a PostgreSQL range type (CREATE TYPE ... AS RANGE).
+type RangeType struct {
+	Name string
+	// Subtype is the type of its bounds.
+	Subtype string
+	// OperatorClass is the operator class of the subtype it orders by, or "" for the subtype's
+	// default.
+	OperatorClass string
+	// Collation is the collation it orders by, or "" for the subtype's default.
+	Collation string
+	// SubtypeDiff is its difference function, or "".
+	SubtypeDiff string
+	// Multirange is the name of its multirange type.
+	Multirange string
+	// Def is the CREATE TYPE statement that creates it.
+	Def string
+	// Functions lists the signatures of the schema's functions, operator classes, types and
+	// domains it uses. Diff ignores it.
+	Functions []string
+}
+
+// Signature identifies the range type, such as "range floatrange()".
+func (r *RangeType) Signature() string { return "range " + r.Name + "()" }
 
 // CompositeType is a PostgreSQL composite type (CREATE TYPE ... AS (...)).
 type CompositeType struct {

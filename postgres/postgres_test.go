@@ -202,6 +202,9 @@ func TestUnsupported(t *testing.T) {
 		{"identity column", "t.id", "CREATE TABLE t (id integer GENERATED ALWAYS AS IDENTITY)"},
 		{"sequence", "t_id_seq", "CREATE TABLE t (id serial)"},
 		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
+		{"range type canonical function", "r", "CREATE TYPE r; " +
+			"CREATE FUNCTION r_canonical(r) RETURNS r LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical'; " +
+			"CREATE TYPE r AS RANGE (SUBTYPE = integer, CANONICAL = r_canonical)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
@@ -701,6 +704,65 @@ CREATE TABLE t (p pt, ps pt[], b bounds)`
 		t.Fatal(err)
 	}
 	if want := `(1,2,) {"(3,4,)"} ("(5,6,)","(7,8,)")`; row != want {
+		t.Errorf("the row is %s, want %s", row, want)
+	}
+}
+
+func TestRangeTypeChanges(t *testing.T) {
+	const fn = "CREATE FUNCTION d(a text, b text) RETURNS double precision LANGUAGE sql IMMUTABLE AS 'SELECT 0::double precision'; "
+	ctx := t.Context()
+	c := conn(t)
+	d := postgres.New(schema(t, c, ""))
+	cur, err := d.Desired(ctx, c, fn+"CREATE TYPE r AS RANGE (SUBTYPE = text)")
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	for _, opts := range []string{
+		"SUBTYPE = varchar", "SUBTYPE = text, SUBTYPE_OPCLASS = text_pattern_ops", `SUBTYPE = text, COLLATION = "C"`,
+		"SUBTYPE = text, SUBTYPE_DIFF = d", "SUBTYPE = text, MULTIRANGE_TYPE_NAME = rs",
+	} {
+		des, err := d.Desired(ctx, c, fn+"CREATE TYPE r AS RANGE ("+opts+")")
+		if err != nil {
+			t.Fatalf("Desired: %v", err)
+		}
+		changes := schemycro.Diff(cur, des)
+		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeRange {
+			t.Errorf("%s: Diff = %v, want a change of the range type", opts, changes)
+		}
+	}
+}
+
+func TestRangeTypeRowsAreKept(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := func(span string) string {
+		return "CREATE TYPE span AS RANGE (SUBTYPE = integer" + span + `);
+CREATE TABLE t (s span, ss span[], m span_multirange, CONSTRAINT t_s EXCLUDE USING gist (s WITH &&))`
+	}
+	name := schema(t, c, ddl(""))
+	exec(t, c, "INSERT INTO "+name+".t VALUES ('[1,5)', '{\"[2,3)\"}', '{[1,2),[4,6)}')")
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), "CREATE FUNCTION span_diff(a integer, b integer) RETURNS double precision "+
+		"LANGUAGE sql IMMUTABLE AS 'SELECT (a - b)::double precision'; "+ddl(", SUBTYPE_DIFF = span_diff"))
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var row string
+	if err := c.QueryRowContext(ctx, "SELECT s::text || ' ' || ss::text || ' ' || m::text FROM "+name+".t").Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[1,5) {"[2,3)"} {[1,2),[4,6)}`; row != want {
 		t.Errorf("the row is %s, want %s", row, want)
 	}
 }

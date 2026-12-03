@@ -320,6 +320,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectTypes(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectRanges(ctx, q, s); err != nil {
+		return nil, err
+	}
 	// After the tables, views and indexes, as it records which of them call a function.
 	if err := inspectFunctions(ctx, q, s); err != nil {
 		return nil, err
@@ -471,8 +474,8 @@ func own(alias string) string {
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: sequences, partitioned
-// and foreign tables, types of its own other than domains and composite types (enums, and
-// others), the members of an operator
+// and foreign tables, types of its own other than domains, composite and range types
+// (enums, and others), range types with a canonical function, the members of an operator
 // family that belong to none of its classes, text search parsers and templates, conversions;
 // tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default. Identity columns are found as the
@@ -492,11 +495,15 @@ SELECT kind, object FROM (
   UNION ALL
   SELECT CASE t.typtype WHEN 'e' THEN 'enum' ELSE 'type' END, t.typname::text
   FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-  WHERE n.nspname = $1 AND t.typrelid = 0 AND t.typtype <> 'd'
+  WHERE n.nspname = $1 AND t.typrelid = 0 AND t.typtype NOT IN ('d', 'r', 'm')
     AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
-    AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngmultitypid = t.oid)
     AND NOT EXISTS (
       SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
+  UNION ALL
+  SELECT 'range type canonical function', t.typname::text
+  FROM pg_range r JOIN pg_type t ON t.oid = r.rngtypid JOIN pg_namespace n ON n.oid = t.typnamespace
+  WHERE n.nspname = $1 AND r.rngcanonical <> 0 AND NOT EXISTS (
+    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
   UNION ALL
   SELECT 'operator family member', o.opfname::text
   FROM pg_opfamily o JOIN pg_namespace n ON n.oid = o.opfnamespace
