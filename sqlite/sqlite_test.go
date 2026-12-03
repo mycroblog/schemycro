@@ -242,9 +242,19 @@ func TestDesiredCompilesDefaults(t *testing.T) {
 	}
 }
 
+func TestDesiredCompilesViews(t *testing.T) {
+	if _, err := sqlite.New().Desired(t.Context(), open(t, ""), `CREATE TABLE t (id TEXT);
+CREATE VIEW b AS SELECT id FROM t; CREATE VIEW a AS SELECT id FROM b`); err != nil {
+		t.Errorf("Desired refused views that read what exists: %v", err)
+	}
+	_, err := sqlite.New().Desired(t.Context(), open(t, ""), "CREATE VIEW orphan AS SELECT x FROM missing")
+	if err == nil || !strings.Contains(err.Error(), "orphan") || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("Desired: %v, want an error naming orphan and the missing table", err)
+	}
+}
+
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
-		{"view", "v", "CREATE TABLE t (id TEXT); CREATE VIEW v AS SELECT id FROM t"},
 		{"trigger", "tg", "CREATE TABLE t (id TEXT); CREATE TRIGGER tg AFTER INSERT ON t BEGIN SELECT 1; END"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {

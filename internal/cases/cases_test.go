@@ -33,7 +33,7 @@ import (
 )
 
 // allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's table options
-// and column definitions; SQLite produces all but those of views, which it does not read yet.
+// and column definitions.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -49,10 +49,7 @@ var allKinds = []schemycro.ChangeKind{
 	schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
 }
 
-var (
-	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
-	postgresOnly = []schemycro.ChangeKind{schemycro.AddView, schemycro.DropView, schemycro.ChangeView}
-)
+var sqliteOnly = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
 
 // without returns kinds without those of except.
 func without(kinds, except []schemycro.ChangeKind) []schemycro.ChangeKind {
@@ -187,7 +184,7 @@ func lines(cs []schemycro.Change) string {
 
 func TestSQLite(t *testing.T) {
 	cases := load(t, "sqlite")
-	coverage(t, cases, without(allKinds, postgresOnly))
+	coverage(t, cases, allKinds)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
