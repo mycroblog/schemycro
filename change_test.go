@@ -26,6 +26,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 		schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 		schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
+		schemycro.AddMaterializedView, schemycro.DropMaterializedView, schemycro.ChangeMaterializedView,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 	} {
@@ -254,6 +255,43 @@ func TestDiffTriggers(t *testing.T) {
 		{Kind: schemycro.ChangeTrigger, Table: "v", Object: "instead", From: "I1", To: "I2"},
 		{Kind: schemycro.ChangeView, Table: "w", From: "SELECT 1", To: "SELECT 2"},
 		{Kind: schemycro.DropTrigger, Table: "w", Object: "gone", From: "G"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+	if again := schemycro.Diff(desired, desired); len(again) != 0 {
+		t.Errorf("Diff of a schema with itself = %v", again)
+	}
+}
+
+func TestDiffMaterializedViews(t *testing.T) {
+	mv := func(name, def, options string, indexes ...*schemycro.Index) *schemycro.MaterializedView {
+		return &schemycro.MaterializedView{View: schemycro.View{Name: name, Def: def, Options: options}, Indexes: indexes}
+	}
+	ix := func(name, def string, unique bool) *schemycro.Index {
+		return &schemycro.Index{Name: name, Def: def, Unique: unique}
+	}
+	current := &schemycro.Schema{MaterializedViews: []*schemycro.MaterializedView{
+		mv("gone", "SELECT 1", "", ix("gone_i", "I", false)),
+		mv("query", "SELECT 1", "", ix("query_i", "Q", false)),
+		mv("options", "SELECT 1", ""),
+		mv("indexes", "SELECT 1", "", ix("i_gone", "G", false), ix("i_changed", "C", false), ix("i_same", "S", true)),
+	}}
+	desired := &schemycro.Schema{MaterializedViews: []*schemycro.MaterializedView{
+		mv("new", "SELECT 2", "", ix("new_i", "N", false)),
+		mv("query", "SELECT 2", "", ix("query_i", "Q", false)),
+		mv("options", "SELECT 1", "fillfactor=50"),
+		mv("indexes", "SELECT 1", "", ix("i_changed", "C2", true), ix("i_same", "S", true), ix("i_new", "N", false)),
+	}}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{
+		{Kind: schemycro.DropMaterializedView, Table: "gone", From: "SELECT 1"},
+		{Kind: schemycro.ChangeUniqueIndex, Table: "indexes", Object: "i_changed", From: "C", To: "C2"},
+		{Kind: schemycro.DropIndex, Table: "indexes", Object: "i_gone", From: "G"},
+		{Kind: schemycro.AddIndex, Table: "indexes", Object: "i_new", To: "N"},
+		{Kind: schemycro.AddMaterializedView, Table: "new", To: "SELECT 2"},
+		{Kind: schemycro.ChangeMaterializedView, Table: "options", From: "SELECT 1", To: "SELECT 1 with (fillfactor=50)"},
+		{Kind: schemycro.ChangeMaterializedView, Table: "query", From: "SELECT 1", To: "SELECT 2"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Diff:\n got %v\nwant %v", got, want)

@@ -89,6 +89,14 @@ const (
 	// ChangeView changes the query or the options of a view.
 	ChangeView ChangeKind = "change view"
 
+	// AddMaterializedView adds a materialized view, and computes its rows.
+	AddMaterializedView ChangeKind = "add materialized view"
+	// DropMaterializedView drops a materialized view.
+	DropMaterializedView ChangeKind = "drop materialized view"
+	// ChangeMaterializedView changes the query or the options of a materialized view, which
+	// creates it again and computes its rows again.
+	ChangeMaterializedView ChangeKind = "change materialized view"
+
 	// AddTrigger adds a trigger to a table or a view.
 	AddTrigger ChangeKind = "add trigger"
 	// DropTrigger drops a trigger.
@@ -114,8 +122,8 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 // Change is one difference between the current and the desired schema.
 type Change struct {
 	Kind ChangeKind
-	// Table is the table or the view the change is about, or the signature of the function
-	// (see Function.Signature).
+	// Table is the table, the view or the materialized view the change is about, or the
+	// signature of the function (see Function.Signature).
 	Table string
 	// Object is the column, constraint, index, or trigger the change is about: a constraint's name, or
 	// the column of an unnamed SQLite column constraint. It is empty for a change of the table
@@ -159,10 +167,10 @@ func SortChanges(changes []Change) {
 
 // Diff lists the changes that turn current into desired, sorted by SortChanges. Tables, views
 // and columns are matched by name, functions by signature, indexes by name, and constraints by
-// Constraint.Key, triggers by name within their table or view. A table that is added or dropped
-// is one change, without its columns, constraints, indexes, or triggers, and so is a view. A view
-// changes when its query or its options do, and a function or a trigger when its definition
-// does.
+// Constraint.Key, indexes and triggers by name within their table or view. A table that is added
+// or dropped is one change, without its columns, constraints, indexes, or triggers, and so is a
+// view or a materialized view. A view or a materialized view changes when its query or its
+// options do, and a function or a trigger when its definition does.
 func Diff(current, desired *Schema) []Change {
 	var out []Change
 	for _, cf := range current.Functions {
@@ -193,6 +201,22 @@ func Diff(current, desired *Schema) []Change {
 		default:
 			out = append(out, diffTriggers(dv.Name, cv.Triggers, dv.Triggers)...)
 		}
+	}
+	for _, cm := range current.MaterializedViews {
+		if desired.MaterializedView(cm.Name) == nil {
+			out = append(out, Change{Kind: DropMaterializedView, Table: cm.Name, From: viewDef(&cm.View)})
+		}
+	}
+	for _, dm := range desired.MaterializedViews {
+		cm := current.MaterializedView(dm.Name)
+		switch {
+		case cm == nil:
+			out = append(out, Change{Kind: AddMaterializedView, Table: dm.Name, To: viewDef(&dm.View)})
+			continue
+		case viewDef(&cm.View) != viewDef(&dm.View):
+			out = append(out, Change{Kind: ChangeMaterializedView, Table: dm.Name, From: viewDef(&cm.View), To: viewDef(&dm.View)})
+		}
+		out = append(out, diffIndexes(dm.Name, cm.Indexes, dm.Indexes)...)
 	}
 	for _, ct := range current.Tables {
 		if desired.Table(ct.Name) == nil {
@@ -270,13 +294,23 @@ func diffTable(ct, dt *Table) []Change {
 			add(constraintKinds[d.Kind][2], constraintObject(d), c.Def, d.Def)
 		}
 	}
-	for _, i := range ct.Indexes {
-		if dt.Index(i.Name) == nil {
+	out = append(out, diffIndexes(dt.Name, ct.Indexes, dt.Indexes)...)
+	return append(out, diffTriggers(dt.Name, ct.Triggers, dt.Triggers)...)
+}
+
+// diffIndexes lists the changes between the indexes of the table or materialized view named on.
+func diffIndexes(on string, current, desired []*Index) []Change {
+	var out []Change
+	add := func(k ChangeKind, object, from, to string) {
+		out = append(out, Change{Kind: k, Table: on, Object: object, From: from, To: to})
+	}
+	for _, i := range current {
+		if index(desired, i.Name) == nil {
 			add(DropIndex, i.Name, i.Def, "")
 		}
 	}
-	for _, d := range dt.Indexes {
-		i := ct.Index(d.Name)
+	for _, d := range desired {
+		i := index(current, d.Name)
 		switch {
 		case i == nil && d.Unique:
 			add(AddUniqueIndex, d.Name, "", d.Def)
@@ -289,7 +323,7 @@ func diffTable(ct, dt *Table) []Change {
 			add(ChangeIndex, d.Name, i.Def, d.Def)
 		}
 	}
-	return append(out, diffTriggers(dt.Name, ct.Triggers, dt.Triggers)...)
+	return out
 }
 
 // diffTriggers lists the changes between the triggers of the table or view named on.

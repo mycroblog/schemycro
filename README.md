@@ -90,9 +90,10 @@ err = d.Apply(ctx, conn, plan) // one transaction
 
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
-a view (`AddView`, `DropView`, `ChangeView`), a trigger on a table or a view (`AddTrigger`, `DropTrigger`,
-`ChangeTrigger`), or a function or procedure (`AddFunction`, `DropFunction`,
-`ChangeFunction`; PostgreSQL only).
+a view (`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
+`ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; no dialect reads
+materialized views yet), a trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`), or a function
+or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), and adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`).

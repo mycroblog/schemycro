@@ -9,6 +9,8 @@ type Schema struct {
 	Name   string
 	Tables []*Table
 	Views  []*View
+	// MaterializedViews are PostgreSQL's materialized views. They are empty on SQLite.
+	MaterializedViews []*MaterializedView
 	// Functions are PostgreSQL's functions and procedures. They are empty on SQLite.
 	Functions []*Function
 }
@@ -28,6 +30,16 @@ func (s *Schema) View(name string) *View {
 	for _, v := range s.Views {
 		if v.Name == name {
 			return v
+		}
+	}
+	return nil
+}
+
+// MaterializedView returns the materialized view named name, or nil.
+func (s *Schema) MaterializedView(name string) *MaterializedView {
+	for _, m := range s.MaterializedViews {
+		if m.Name == name {
+			return m
 		}
 	}
 	return nil
@@ -81,8 +93,10 @@ func (t *Table) Constraint(key string) *Constraint {
 }
 
 // Index returns the index named name, or nil.
-func (t *Table) Index(name string) *Index {
-	for _, i := range t.Indexes {
+func (t *Table) Index(name string) *Index { return index(t.Indexes, name) }
+
+func index(indexes []*Index, name string) *Index {
+	for _, i := range indexes {
 		if i.Name == name {
 			return i
 		}
@@ -234,6 +248,17 @@ type Trigger struct {
 	// executes, if it is one of the schema's. Diff ignores it.
 	Functions []string
 }
+
+// MaterializedView is a PostgreSQL materialized view: a view whose rows are stored, with the
+// indexes on them. Its View holds its query, options, columns, what it uses and Restore; it has
+// no triggers.
+type MaterializedView struct {
+	View
+	Indexes []*Index
+}
+
+// Index returns the index of the materialized view named name, or nil.
+func (m *MaterializedView) Index(name string) *Index { return index(m.Indexes, name) }
 
 // Use is a table or view that a view reads, or one of its columns.
 type Use struct {
