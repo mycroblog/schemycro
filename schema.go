@@ -2,13 +2,15 @@
 
 package schemycro
 
-// Schema is the inspected state of the tables and views of one PostgreSQL schema or one SQLite
-// database, in the canonical form its dialect reads from the catalog.
+// Schema is the inspected state of the tables, views and functions of one PostgreSQL schema or
+// one SQLite database, in the canonical form its dialect reads from the catalog.
 type Schema struct {
-	// Name is the PostgreSQL schema the tables and views belong to. It is empty on SQLite.
+	// Name is the PostgreSQL schema the objects belong to. It is empty on SQLite.
 	Name   string
 	Tables []*Table
 	Views  []*View
+	// Functions are PostgreSQL's functions and procedures. They are empty on SQLite.
+	Functions []*Function
 }
 
 // Table returns the table named name, or nil.
@@ -26,6 +28,17 @@ func (s *Schema) View(name string) *View {
 	for _, v := range s.Views {
 		if v.Name == name {
 			return v
+		}
+	}
+	return nil
+}
+
+// Function returns the function or procedure whose signature (see Function.Signature) is
+// signature, or nil.
+func (s *Schema) Function(signature string) *Function {
+	for _, f := range s.Functions {
+		if f.Signature() == signature {
+			return f
 		}
 	}
 	return nil
@@ -181,3 +194,23 @@ type Use struct {
 	// Column is the column of Relation that is read, or empty for the relation itself.
 	Column string
 }
+
+// Function is a PostgreSQL function or procedure. Its name and the types of its arguments
+// identify it: an overload is another function.
+type Function struct {
+	Name string
+	// Args are the types of the arguments that identify the function, as PostgreSQL writes them,
+	// joined by ", ".
+	Args string
+	// Procedure reports whether it is a procedure rather than a function.
+	Procedure bool
+	// Def is the statement that creates the function, as PostgreSQL reads it back.
+	Def string
+	// Uses lists the tables and views of the schema the function depends on, such as those a
+	// body in standard SQL reads. The planner orders the plan by it. Diff ignores it, as the
+	// definition determines it.
+	Uses []Use
+}
+
+// Signature is the name and the argument types of the function, such as "f(integer, text)".
+func (f *Function) Signature() string { return f.Name + "(" + f.Args + ")" }
