@@ -205,7 +205,6 @@ func TestUnsupported(t *testing.T) {
 		{"domain", "positive", "CREATE DOMAIN positive AS integer CHECK (VALUE > 0)"},
 		{"type", "pair", "CREATE TYPE pair AS (a integer, b integer)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
-		{"exclusion constraint", "t.t_r_excl", "CREATE TABLE t (r int4range, EXCLUDE USING gist (r WITH &&))"},
 		{"aggregate", "total(integer)", "CREATE AGGREGATE total(integer) (SFUNC = int4pl, STYPE = integer)"},
 		{"collation", "c", `CREATE COLLATION c FROM "C"`},
 		{"operator", "===", "CREATE OPERATOR === (LEFTARG = integer, RIGHTARG = integer, FUNCTION = int4eq)"},

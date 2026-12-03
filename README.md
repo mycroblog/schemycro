@@ -12,7 +12,7 @@ schemycro brings a database to it without migration files: it inspects, diffs, p
   cross-checked with its pragmas.
 - It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
   foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's table and column options, materialized views, functions and procedures.
+  PostgreSQL's exclusion constraints, table and column options, materialized views, functions and procedures.
 - Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
 - It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
 
@@ -103,14 +103,15 @@ trigger on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`), or 
 or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL only).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
-(`AddUniqueIndex`, `ChangeUniqueIndex`), and adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`).
+(`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), and adding or
+changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`).
 `Change.Destructive` is true for dropping a table or a column.
 
 ## What it does not handle
 
 - **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: sequences (`serial`
   included), identity columns, aggregates and window functions, types of the schema's own (enums, domains, composite
-  and range types), partitioned, foreign and inheriting tables, exclusion constraints, collations, operators,
+  and range types), partitioned, foreign and inheriting tables, collations, operators,
   operator classes and families, text search objects, conversions, extended statistics, row-level security and
   policies, rules, and non-default storage, compression, statistics targets and options of the columns of
   materialized views. On SQLite: virtual tables. `Inspect` and `Desired` refuse them with an `UnsupportedError`.

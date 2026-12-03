@@ -158,9 +158,11 @@ const (
 	Unique     ConstraintKind = "unique"
 	Check      ConstraintKind = "check"
 	ForeignKey ConstraintKind = "foreign key"
+	// Exclusion is a PostgreSQL exclusion constraint.
+	Exclusion ConstraintKind = "exclusion"
 )
 
-// Constraint is a primary key, unique, check, or foreign-key constraint.
+// Constraint is a primary key, unique, check, foreign-key, or exclusion constraint.
 type Constraint struct {
 	// Name is the constraint's name. On SQLite it is empty unless the definition names it.
 	Name string

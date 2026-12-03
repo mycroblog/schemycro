@@ -67,6 +67,12 @@ const (
 	DropCheck ChangeKind = "drop check"
 	// ChangeCheck changes the expression of a CHECK constraint.
 	ChangeCheck ChangeKind = "change check"
+	// AddExclusion adds an exclusion constraint, which fails on rows that conflict.
+	AddExclusion ChangeKind = "add exclusion constraint"
+	// DropExclusion drops an exclusion constraint.
+	DropExclusion ChangeKind = "drop exclusion constraint"
+	// ChangeExclusion changes an exclusion constraint, which fails on rows that conflict.
+	ChangeExclusion ChangeKind = "change exclusion constraint"
 	// AddForeignKey adds a foreign key.
 	AddForeignKey ChangeKind = "add foreign key"
 	// DropForeignKey drops a foreign key.
@@ -121,6 +127,7 @@ var constraintKinds = map[ConstraintKind][3]ChangeKind{
 	Unique:     {AddUnique, DropUnique, ChangeUnique},
 	Check:      {AddCheck, DropCheck, ChangeCheck},
 	ForeignKey: {AddForeignKey, DropForeignKey, ChangeForeignKey},
+	Exclusion:  {AddExclusion, DropExclusion, ChangeExclusion},
 }
 
 // Change is one difference between the current and the desired schema.
