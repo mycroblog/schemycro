@@ -88,6 +88,10 @@ SELECT 'index', t.relname, i.relname, d.signature
 FROM d JOIN pg_class i ON d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'
 JOIN pg_index x ON x.indexrelid = i.oid JOIN pg_class t ON t.oid = x.indrelid
 UNION ALL
+SELECT 'statistics', c.relname, x.stxname, d.signature
+FROM d JOIN pg_statistic_ext x ON d.classid = 'pg_statistic_ext'::regclass AND x.oid = d.objid
+JOIN pg_class c ON c.oid = x.stxrelid
+UNION ALL
 SELECT 'view', v.relname, '', d.signature
 FROM d JOIN pg_rewrite rw ON d.classid = 'pg_rewrite'::regclass AND rw.oid = d.objid
 JOIN pg_class v ON v.oid = rw.ev_class
@@ -112,6 +116,12 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 					if k.Name == object {
 						k.Functions = append(k.Functions, signature)
 					}
+				}
+			}
+		case "statistics":
+			if t := s.Table(owner); t != nil {
+				if st := findStatistics(t.Statistics, object); st != nil {
+					st.Functions = append(st.Functions, signature)
 				}
 			}
 		case "index":
