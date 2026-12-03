@@ -226,6 +226,9 @@ type Trigger struct {
 	// SQL is SQLite's CREATE TRIGGER statement as stored in sqlite_schema, used to create the
 	// trigger. It is empty on PostgreSQL.
 	SQL string
+	// Uses lists, on SQLite, the tables and views the trigger's text names, its own included.
+	// The planner orders the plan by it. Diff ignores it, as the definition determines it.
+	Uses []Use
 }
 
 // Use is a table or view that a view reads, or one of its columns.

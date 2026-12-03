@@ -33,7 +33,7 @@ import (
 )
 
 // allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's table options
-// and column definitions; SQLite all but those of functions.
+// and column definitions, and of triggers; SQLite all but those of functions.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -47,11 +47,15 @@ var allKinds = []schemycro.ChangeKind{
 	schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 	schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
 	schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
+	schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
 	schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 }
 
 var (
-	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
+	sqliteOnly = []schemycro.ChangeKind{
+		schemycro.ChangeTableOptions, schemycro.ChangeColumn,
+		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
+	}
 	postgresOnly = []schemycro.ChangeKind{schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction}
 )
 
