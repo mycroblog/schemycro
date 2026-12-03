@@ -33,7 +33,7 @@ import (
 )
 
 // allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's table options
-// and column definitions.
+// and column definitions; SQLite produces all but those of views, which it does not read yet.
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -46,9 +46,24 @@ var allKinds = []schemycro.ChangeKind{
 	schemycro.AddForeignKey, schemycro.DropForeignKey, schemycro.ChangeForeignKey,
 	schemycro.AddIndex, schemycro.AddUniqueIndex, schemycro.DropIndex,
 	schemycro.ChangeIndex, schemycro.ChangeUniqueIndex,
+	schemycro.AddView, schemycro.DropView, schemycro.ChangeView,
 }
 
-var sqliteOnly = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
+var (
+	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeTableOptions, schemycro.ChangeColumn}
+	postgresOnly = []schemycro.ChangeKind{schemycro.AddView, schemycro.DropView, schemycro.ChangeView}
+)
+
+// without returns kinds without those of except.
+func without(kinds, except []schemycro.ChangeKind) []schemycro.ChangeKind {
+	var out []schemycro.ChangeKind
+	for _, k := range kinds {
+		if !slices.Contains(except, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
 
 type testCase struct {
 	name             string
@@ -172,7 +187,7 @@ func lines(cs []schemycro.Change) string {
 
 func TestSQLite(t *testing.T) {
 	cases := load(t, "sqlite")
-	coverage(t, cases, allKinds)
+	coverage(t, cases, without(allKinds, postgresOnly))
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -204,13 +219,7 @@ func TestSQLite(t *testing.T) {
 
 func TestPostgres(t *testing.T) {
 	cases := load(t, "postgres")
-	var produced []schemycro.ChangeKind
-	for _, k := range allKinds {
-		if !slices.Contains(sqliteOnly, k) {
-			produced = append(produced, k)
-		}
-	}
-	coverage(t, cases, produced)
+	coverage(t, cases, without(allKinds, sqliteOnly))
 	url := os.Getenv("SCHEMYCRO_PG_URL")
 	if url == "" {
 		t.Skip("SCHEMYCRO_PG_URL is not set")

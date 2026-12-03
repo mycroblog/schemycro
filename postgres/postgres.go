@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mycroblog/schemycro"
@@ -226,6 +227,10 @@ ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 		return nil, err
 	}
 
+	if err := inspectViews(ctx, q, s); err != nil {
+		return nil, err
+	}
+
 	return s, scan(ctx, q, `
 SELECT t.relname, i.relname, x.indisunique, pg_get_indexdef(x.indexrelid), quote_ident(n.nspname)
 FROM pg_index x
@@ -248,19 +253,139 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	})
 }
 
+// inspectViews reads the views of the schema s.Name into s: their query, options and columns,
+// what they read in the schema, and what Restore needs.
+func inspectViews(ctx context.Context, q querier, s *schemycro.Schema) error {
+	err := scan(ctx, q, `
+SELECT c.relname, pg_get_viewdef(c.oid),
+       COALESCE((SELECT string_agg(o, ', ' ORDER BY o COLLATE "C") FROM unnest(c.reloptions) o), '')
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relkind = 'v' ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
+		v := &schemycro.View{}
+		if err := rows.Scan(&v.Name, &v.Def, &v.Options); err != nil {
+			return err
+		}
+		v.Def = strings.TrimSuffix(strings.TrimSpace(v.Def), ";")
+		s.Views = append(s.Views, v)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	err = scan(ctx, q, `
+SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
+       CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE '' END
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_type t ON t.oid = a.atttypid
+LEFT JOIN pg_collation co ON co.oid = a.attcollation
+WHERE n.nspname = $1 AND c.relkind = 'v' AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY c.relname, a.attnum`, s.Name, func(rows *sql.Rows) error {
+		var view string
+		c := &schemycro.Column{}
+		if err := rows.Scan(&view, &c.Name, &c.Type, &c.Collation); err != nil {
+			return err
+		}
+		v := s.View(view)
+		v.Columns = append(v.Columns, c)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// A view's rule depends on the relations and the columns it reads.
+	err = scan(ctx, q, `
+SELECT DISTINCT v.relname, r.relname, COALESCE(a.attname, '')
+FROM pg_rewrite rw
+JOIN pg_class v ON v.oid = rw.ev_class
+JOIN pg_namespace n ON n.oid = v.relnamespace
+JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid AND d.refclassid = 'pg_class'::regclass
+JOIN pg_class r ON r.oid = d.refobjid
+LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
+WHERE n.nspname = $1 AND v.relkind = 'v' AND r.relnamespace = n.oid AND r.oid <> v.oid
+ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
+		var view string
+		var u schemycro.Use
+		if err := rows.Scan(&view, &u.Relation, &u.Column); err != nil {
+			return err
+		}
+		v := s.View(view)
+		v.Uses = append(v.Uses, u)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// The owner and the comment, quoted by PostgreSQL.
+	err = scan(ctx, q, `
+SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner)), c.relacl IS NOT NULL,
+       COALESCE(quote_literal(obj_description(c.oid, 'pg_class')), '')
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relkind = 'v' ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
+		var view, owner, comment string
+		var acl bool
+		if err := rows.Scan(&view, &owner, &acl, &comment); err != nil {
+			return err
+		}
+		v := s.View(view)
+		name := quoteIdent(view)
+		v.Restore = append(v.Restore, "ALTER VIEW "+name+" OWNER TO "+owner)
+		if acl {
+			// The view had privileges other than its owner's default ones: they replace those.
+			v.Restore = append(v.Restore, "REVOKE ALL ON TABLE "+name+" FROM PUBLIC, "+owner)
+		}
+		if comment != "" {
+			v.Restore = append(v.Restore, "COMMENT ON VIEW "+name+" IS "+comment)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	// The privileges, as granted by the owner.
+	return scan(ctx, q, `
+SELECT c.relname, CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(e.grantee)) END,
+       e.privilege_type, e.is_grantable
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) e
+WHERE n.nspname = $1 AND c.relkind = 'v' ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
+		var view, grantee, privilege string
+		var grantable bool
+		if err := rows.Scan(&view, &grantee, &privilege, &grantable); err != nil {
+			return err
+		}
+		stmt := "GRANT " + privilege + " ON TABLE " + quoteIdent(view) + " TO " + grantee
+		if grantable {
+			stmt += " WITH GRANT OPTION"
+		}
+		v := s.View(view)
+		// After the owner and the revocation, before the comment.
+		i := len(v.Restore)
+		if i > 0 && strings.HasPrefix(v.Restore[i-1], "COMMENT ON VIEW ") {
+			i--
+		}
+		v.Restore = slices.Insert(v.Restore, i, stmt)
+		return nil
+	})
+}
+
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
-// the library does not handle: views, materialized views, sequences, partitioned and foreign
-// tables, types of its own (enums, domains, and others), and triggers. Identity columns and
+// the library does not handle: materialized views, sequences, partitioned and foreign tables,
+// types of its own (enums, domains, and others), and triggers. Identity columns and
 // exclusion constraints are found as the columns and constraints are read.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
 	err := scan(ctx, q, `
 SELECT kind, object FROM (
-  SELECT CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence'
+  SELECT CASE c.relkind WHEN 'm' THEN 'materialized view' WHEN 'S' THEN 'sequence'
            WHEN 'p' THEN 'partitioned table' WHEN 'f' THEN 'foreign table' ELSE 'type' END AS kind,
          c.relname::text AS object
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1 AND c.relkind IN ('v', 'm', 'S', 'p', 'f', 'c')
+  WHERE n.nspname = $1 AND c.relkind IN ('m', 'S', 'p', 'f', 'c')
     -- The sequence of an identity column is reported as the identity column.
     AND NOT (c.relkind = 'S' AND EXISTS (
       SELECT 1 FROM pg_depend dp WHERE dp.classid = 'pg_class'::regclass AND dp.objid = c.oid AND dp.deptype = 'i'))

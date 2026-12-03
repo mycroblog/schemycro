@@ -12,6 +12,7 @@ import (
 // Plan implements schemycro.Dialect. The statements run in this order, so that each one is
 // valid when it runs:
 //
+//  0. the views that go, or that the plan drops to create again, are dropped (see views);
 //  1. the foreign keys that change or go, those that reference a table whose keys or column
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go are dropped;
@@ -21,7 +22,8 @@ import (
 //     add constraints;
 //  5. the new tables are created, with their constraints other than foreign keys;
 //  6. the new and changed indexes are created;
-//  7. the foreign keys are added, one ALTER TABLE per table.
+//  7. the foreign keys are added, one ALTER TABLE per table;
+//  8. the views are created or replaced.
 //
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
@@ -61,13 +63,16 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			addIdx = append(addIdx, dt.Index(c.Object).Def)
 		case schemycro.AddIndex, schemycro.AddUniqueIndex:
 			addIdx = append(addIdx, dt.Index(c.Object).Def)
+		case schemycro.AddView, schemycro.DropView, schemycro.ChangeView:
+			// See views.
 		default:
 			if _, ok := alter[c.Table]; !ok {
 				alter[c.Table] = alterTable(ct, dt)
 			}
 		}
 	}
-	var stmts []string
+	dropViews, createViews := p.views()
+	stmts := dropViews
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	stmts = append(stmts, dropTables...)
@@ -79,6 +84,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, create...)
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
+	stmts = append(stmts, createViews...)
 	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
 }
 

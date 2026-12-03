@@ -61,7 +61,10 @@ err = d.Apply(ctx, conn, plan) // one transaction
 
 - **PostgreSQL**: one transaction, with `search_path` set to the target schema. The plan merges the actions on a table
   into one `ALTER TABLE`, casts type changes with `USING`, and drops and re-adds the foreign keys around a change of the
-  key they reference.
+  key they reference. A view changes with `CREATE OR REPLACE VIEW` when PostgreSQL allows it (its columns stay, and new
+  ones go last). Otherwise it is dropped first and created last, as is every view that reads a view so dropped, a table
+  that goes, or a column that goes or changes its type or collation; views are dropped and created in dependency
+  order. A view created again gets back its owner, the privileges its owner granted, and its comment.
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
@@ -72,7 +75,7 @@ err = d.Apply(ctx, conn, plan) // one transaction
 
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
-or a view (`AddView`, `DropView`, `ChangeView`; no dialect reads views yet).
+or a view (`AddView`, `DropView`, `ChangeView`; on PostgreSQL only for now).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), and adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`).
@@ -80,7 +83,7 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 
 ## What it does not handle
 
-- **Objects other than tables and what belongs to them.** On PostgreSQL: views and materialized views, sequences
+- **Objects other than tables, views, and what belongs to them.** On PostgreSQL: materialized views, sequences
   (`serial` included), identity columns, triggers, types of the schema's own (enums, domains, composite and range
   types), partitioned and foreign tables, and exclusion constraints. On SQLite: views, triggers, and virtual tables.
   `Inspect` and `Desired` refuse them with an `UnsupportedError`. Functions and extensions are neither read nor
@@ -90,7 +93,10 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
   plan rolls back. Converting the rows first is the caller's job.
 - **Column order.** Columns are compared by name. A column added to an existing table goes last, whatever its place in
   the desired schema.
-- **Comments, ownership, privileges, and storage parameters** are not compared.
+- **Comments, ownership, privileges, and storage parameters** are not compared. A view created again keeps those of
+  the view itself, but not the comments and defaults of its columns.
+- **Views of other schemas** that read the managed tables are not dropped around a change: PostgreSQL then refuses the
+  change, and the plan rolls back.
 - **SQLite text comparison.** SQLite keeps no canonical form of expressions, so two texts that mean the same, such as a
   reordered `IN` list, differ and rebuild the table: safe, but slow on a big table.
 - **Several schemas at once.** A PostgreSQL dialect manages the tables of one schema.
