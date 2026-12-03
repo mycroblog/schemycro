@@ -31,10 +31,11 @@ func New() *Dialect { return &Dialect{} }
 
 // Desired implements schemycro.Dialect. dev must be an empty database, such as a new in-memory
 // one; as an in-memory database belongs to one connection, dev must be the connection that
-// opened it. The tables ddl creates remain in dev. As SQLite compiles a column's DEFAULT only
-// when a row omits the column, Desired prepares, without running, an INSERT of default values
-// into each table, and fails if a default does not compile, such as one calling a function dev
-// lacks.
+// opened it. The tables and views ddl creates remain in dev. As SQLite compiles a column's
+// DEFAULT only when a row omits the column, and a view only when it is read, Desired prepares,
+// without running, an INSERT of default values into each table and a SELECT from each view, and
+// fails if one does not compile, such as a default calling a function dev lacks or a view reading
+// a table that does not exist.
 func (d *Dialect) Desired(ctx context.Context, dev *sql.Conn, ddl string) (*schemycro.Schema, error) {
 	var n int
 	if err := dev.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
@@ -54,6 +55,15 @@ func (d *Dialect) Desired(ctx context.Context, dev *sql.Conn, ddl string) (*sche
 		stmt, err := dev.PrepareContext(ctx, insertDefaults(t.Name))
 		if err != nil {
 			return nil, fmt.Errorf("desired schema: the defaults of %s: %w", t.Name, err)
+		}
+		if err := stmt.Close(); err != nil {
+			return nil, err
+		}
+	}
+	for _, v := range s.Views {
+		stmt, err := dev.PrepareContext(ctx, selectAll(v.Name))
+		if err != nil {
+			return nil, fmt.Errorf("desired schema: view %s: %w", v.Name, err)
 		}
 		if err := stmt.Close(); err != nil {
 			return nil, err
@@ -117,6 +127,12 @@ ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name`)
 				return nil, fmt.Errorf("index %s: %w", o.name, err)
 			}
 			t.Indexes = append(t.Indexes, &schemycro.Index{Name: o.name, Def: norm(ts), SQL: o.sql})
+		case "view":
+			ts, err := tokenize(o.sql)
+			if err != nil {
+				return nil, fmt.Errorf("view %s: %w", o.name, err)
+			}
+			s.Views = append(s.Views, &schemycro.View{Name: o.name, Def: norm(ts), SQL: o.sql})
 		default:
 			return nil, &schemycro.UnsupportedError{Kind: o.typ, Name: o.name}
 		}
@@ -126,7 +142,52 @@ ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name`)
 			return nil, fmt.Errorf("table %s: %w", t.Name, err)
 		}
 	}
+	for _, v := range s.Views {
+		uses, err := viewUses(s, v)
+		if err != nil {
+			return nil, fmt.Errorf("view %s: %w", v.Name, err)
+		}
+		v.Uses = uses
+	}
 	return s, nil
+}
+
+// viewUses returns the tables and views of s that the text of the view v names, sorted. SQLite
+// records no dependencies, so any identifier that is the name of one counts, qualified by a
+// schema or not, even where it names a column.
+func viewUses(s *schemycro.Schema, v *schemycro.View) ([]schemycro.Use, error) {
+	ts, err := tokenize(v.SQL)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, t := range ts {
+		if t.str {
+			continue
+		}
+		parts := []string{identName(t)}
+		if !t.quoted {
+			parts = strings.Split(parts[0], ".")
+		}
+		for _, p := range parts {
+			names[strings.ToLower(p)] = true
+		}
+	}
+	var out []schemycro.Use
+	relations := make([]string, 0, len(s.Tables)+len(s.Views))
+	for _, t := range s.Tables {
+		relations = append(relations, t.Name)
+	}
+	for _, w := range s.Views {
+		relations = append(relations, w.Name)
+	}
+	slices.Sort(relations)
+	for _, r := range relations {
+		if r != v.Name && names[strings.ToLower(r)] {
+			out = append(out, schemycro.Use{Relation: r})
+		}
+	}
+	return out, nil
 }
 
 // parseTable reads a table from its CREATE TABLE statement.
@@ -408,6 +469,9 @@ func violations(ctx context.Context, tx *sql.Tx) (int, error) {
 	}
 	return n, errors.Join(rows.Err(), rows.Close())
 }
+
+// selectAll returns the statement that reads every column of view.
+func selectAll(view string) string { return "SELECT * FROM " + quoteIdent(view) }
 
 // insertDefaults returns the statement that inserts a row of default values into table.
 func insertDefaults(table string) string {

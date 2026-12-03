@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/deporder"
 )
 
 // Plan implements schemycro.Dialect. A table whose only changes are new columns that ALTER TABLE
@@ -18,19 +19,36 @@ import (
 // table, rename the new one, and create its indexes. Apply runs the plan with the foreign keys
 // unenforced and checks them before it commits.
 //
-// The statements run in this order: drop the indexes that change or go, drop the tables that go,
-// create, rebuild, and add columns to tables, then create the indexes.
+// SQLite has no ALTER VIEW, so a view that changes is dropped and created. As SQLite checks
+// every view when a table is renamed, a rebuild needs the views that read the table gone: the
+// plan drops them, and those that read a view it drops, before the other statements, and creates
+// them again after them.
+//
+// The statements run in this order: drop the views that go or change and those that read a
+// table that is rebuilt or goes, dependents first; drop the indexes that change or go, drop the
+// tables that go; create, rebuild, and add columns to tables; create the indexes; then create
+// the views, each after the views it reads.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
 	byTable := map[string][]schemycro.Change{}
 	var order []string
+	gone := map[string]bool{}
 	for _, c := range changes {
+		switch c.Kind {
+		case schemycro.DropView, schemycro.ChangeView:
+			gone[c.Table] = true
+			continue
+		case schemycro.AddView:
+			continue
+		}
 		if _, ok := byTable[c.Table]; !ok {
 			order = append(order, c.Table)
 		}
 		byTable[c.Table] = append(byTable[c.Table], c)
 	}
 	var dropIdx, dropTables, tables, addIdx []string
+	// The tables that are rebuilt or dropped.
+	replaced := map[string]bool{}
 	for _, name := range order {
 		cs := byTable[name]
 		ct, dt := cur.Table(name), des.Table(name)
@@ -43,9 +61,11 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			continue
 		case dt == nil:
 			dropTables = append(dropTables, "DROP TABLE "+quoteIdent(name))
+			replaced[name] = true
 			continue
 		}
 		if rebuild(cs, dt) {
+			replaced[name] = true
 			stmts, err := rebuildTable(ct, dt)
 			if err != nil {
 				return nil, err
@@ -73,7 +93,43 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			}
 		}
 	}
-	return &schemycro.Plan{Changes: changes, Statements: slices.Concat(dropIdx, dropTables, tables, addIdx)}, nil
+	dropViews, createViews := views(cur, des, gone, replaced)
+	stmts := slices.Concat(dropViews, dropIdx, dropTables, tables, addIdx, createViews)
+	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
+}
+
+// views returns the statements that drop and create views. gone holds the views that are
+// dropped or changed, and replaced the tables that are rebuilt or dropped; a view that reads one
+// of those, or a view that goes, goes too.
+func views(cur, des *schemycro.Schema, gone, replaced map[string]bool) (drop, create []string) {
+	for more := true; more; {
+		more = false
+		for _, v := range cur.Views {
+			if gone[v.Name] {
+				continue
+			}
+			for _, u := range v.Uses {
+				if replaced[u.Relation] || gone[u.Relation] {
+					gone[v.Name], more = true, true
+					break
+				}
+			}
+		}
+	}
+	dropOrder := deporder.Views(cur.Views, gone)
+	for i := len(dropOrder) - 1; i >= 0; i-- {
+		drop = append(drop, "DROP VIEW "+quoteIdent(dropOrder[i].Name))
+	}
+	made := map[string]bool{}
+	for _, v := range des.Views {
+		if cur.View(v.Name) == nil || gone[v.Name] {
+			made[v.Name] = true
+		}
+	}
+	for _, v := range deporder.Views(des.Views, made) {
+		create = append(create, v.SQL)
+	}
+	return drop, create
 }
 
 // rebuild reports whether the changes cs of the table dt need the table rebuilt: any change

@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/deporder"
 )
 
 // views returns the statements that drop views, which run before all others, and those that
@@ -67,7 +68,7 @@ func (p *planner) views() (drop, create []string) {
 		}
 	}
 
-	dropOrder := dependencyOrder(p.cur.Views, gone)
+	dropOrder := deporder.Views(p.cur.Views, gone)
 	for i := len(dropOrder) - 1; i >= 0; i-- {
 		drop = append(drop, "DROP VIEW "+quoteIdent(dropOrder[i].Name))
 	}
@@ -77,7 +78,7 @@ func (p *planner) views() (drop, create []string) {
 			made[v.Name] = true
 		}
 	}
-	for _, v := range dependencyOrder(p.des.Views, made) {
+	for _, v := range deporder.Views(p.des.Views, made) {
 		if replaced[v.Name] {
 			create = append(create, createView("CREATE OR REPLACE VIEW ", v))
 			continue
@@ -103,36 +104,6 @@ func replaceable(cv, dv *schemycro.View) bool {
 		}
 	}
 	return true
-}
-
-// dependencyOrder returns the views of views whose names are in set, each after the views of the
-// set it reads, and otherwise in the order of views.
-func dependencyOrder(views []*schemycro.View, set map[string]bool) []*schemycro.View {
-	byName := map[string]*schemycro.View{}
-	for _, v := range views {
-		byName[v.Name] = v
-	}
-	var out []*schemycro.View
-	done := map[string]bool{}
-	var visit func(v *schemycro.View)
-	visit = func(v *schemycro.View) {
-		if done[v.Name] {
-			return
-		}
-		done[v.Name] = true
-		for _, u := range v.Uses {
-			if d := byName[u.Relation]; d != nil && set[d.Name] {
-				visit(d)
-			}
-		}
-		out = append(out, v)
-	}
-	for _, v := range views {
-		if set[v.Name] {
-			visit(v)
-		}
-	}
-	return out
 }
 
 func createView(verb string, v *schemycro.View) string {

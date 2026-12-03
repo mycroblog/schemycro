@@ -55,7 +55,8 @@ err = d.Apply(ctx, conn, plan) // one transaction
   happens. Extensions the schema needs must exist beforehand (`CREATE EXTENSION` in `public`).
 - **SQLite**: `dev` must be an empty database, such as a new in-memory one opened with a single connection. The tables
   stay in it. Functions the schema calls, in defaults too, must exist on `dev`: SQLite checks a default only when a row
-  uses it, so `Desired` compiles the defaults of each table and refuses one that does not compile.
+  uses it, and a view only when it is read, so `Desired` compiles the defaults of each table and each view, and refuses
+  one that does not compile.
 
 ### Applying
 
@@ -68,14 +69,16 @@ err = d.Apply(ctx, conn, plan) // one transaction
 - **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
   transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
   any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
-  keeping its rows and recreating its indexes. Before committing, `Apply` runs `PRAGMA foreign_key_check` and rolls
-  back if the plan increased the number of violations.
+  keeping its rows and recreating its indexes. SQLite has no `ALTER VIEW`: a view that changes is dropped and created.
+  As SQLite checks every view when the rebuild renames its table, the views that read a table that is rebuilt or
+  dropped, and the views that read those, are dropped first and created last, in dependency order. Before committing,
+  `Apply` runs `PRAGMA foreign_key_check` and rolls back if the plan increased the number of violations.
 
 ### Change kinds
 
 `Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
 nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
-or a view (`AddView`, `DropView`, `ChangeView`; on PostgreSQL only for now).
+or a view (`AddView`, `DropView`, `ChangeView`).
 The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
 (`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
 (`AddUniqueIndex`, `ChangeUniqueIndex`), and adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`).
@@ -85,7 +88,7 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 
 - **Objects other than tables, views, and what belongs to them.** On PostgreSQL: materialized views, sequences
   (`serial` included), identity columns, triggers, types of the schema's own (enums, domains, composite and range
-  types), partitioned and foreign tables, and exclusion constraints. On SQLite: views, triggers, and virtual tables.
+  types), partitioned and foreign tables, and exclusion constraints. On SQLite: triggers and virtual tables.
   `Inspect` and `Desired` refuse them with an `UnsupportedError`. Functions and extensions are neither read nor
   refused: create them before applying.
 - **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
@@ -98,7 +101,9 @@ The changes that can fail on existing rows have kinds of their own: adding a `NO
 - **Views of other schemas** that read the managed tables are not dropped around a change: PostgreSQL then refuses the
   change, and the plan rolls back.
 - **SQLite text comparison.** SQLite keeps no canonical form of expressions, so two texts that mean the same, such as a
-  reordered `IN` list, differ and rebuild the table: safe, but slow on a big table.
+  reordered `IN` list, differ and rebuild the table: safe, but slow on a big table. SQLite records no dependencies
+  either, so a view is taken to read every table and view its text names, even where the name is a column's: such a
+  view may be dropped and created with a table it does not read.
 - **Several schemas at once.** A PostgreSQL dialect manages the tables of one schema.
 
 ## How it is tested
