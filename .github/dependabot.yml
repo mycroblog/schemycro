@@ -1,7 +1,8 @@
 # Weekly updates of the Go modules and the pinned GitHub Actions, one pull request each, with
 # Conventional Commits titles that the PR title check accepts. A version is proposed only once it
-# has been public for 7 days (30 for a major version), so that a compromised release is likely
-# found and pulled before it reaches main; security updates are not delayed.
+# has been public for 3 days, or 15 for a major Go module version, so that a compromised release
+# is likely found and pulled before it reaches main. Security updates ignore the cooldown, and
+# github-actions takes no semver-*-days.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -9,8 +10,8 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
-      semver-major-days: 30
+      default-days: 3
+      semver-major-days: 15
     commit-message:
       prefix: build
       include: scope
@@ -22,8 +23,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
-      semver-major-days: 30
+      default-days: 3
     commit-message:
       prefix: ci
       include: scope
