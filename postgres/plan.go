@@ -27,8 +27,8 @@ import (
 //     alterDomains), and the composite types drop and add attributes (see alterTypes); what
 //     calls a function that the plan drops is removed: defaults, generated
 //     columns and checks, and the columns of a domain the plan drops are cast to its base type,
-//     and those of a composite type it drops or changes the type of an attribute of, to text
-//     (see cast), one ALTER TABLE per table;
+//     and those of a range type it drops or of a composite type it drops or changes the type of
+//     an attribute of, to text (see cast), one ALTER TABLE per table;
 //  4. the tables and the other functions that go, or that the plan drops to create again, are
 //     dropped, dependents first;
 //  5. each table that stays and calls no function that the plan creates or changes gets one
@@ -438,21 +438,27 @@ func (p *planner) castsType(c *schemycro.Column) bool {
 	return ok
 }
 
-// cast returns the type that c, a column of cur, holds while the plan drops its domain (the
-// domain's base type), or drops a composite type it holds, itself or through other types, or
-// changes the type of an attribute of one (text), and true; or false.
+// cast returns the type that c, a column of cur, holds while the plan drops a range type or a
+// composite type it holds, itself or through other types and domains, or changes the type of an
+// attribute of such a composite type (text); or else drops its domain (the domain's base type);
+// and true; or false.
 func (p *planner) cast(c *schemycro.Column) (string, bool) {
-	if d, base := domainOf(p.cur, c.Type); d != nil && p.goneFns[d.Signature()] {
-		return base, true
-	}
 	retyped := map[string]bool{}
 	for _, t := range p.cur.Types {
 		if p.retyped(t) {
 			retyped[t.Signature()] = true
 		}
 	}
+	for _, r := range p.cur.Ranges {
+		if p.goneFns[r.Signature()] {
+			retyped[r.Signature()] = true
+		}
+	}
 	if p.calls(c.Functions, retyped) {
 		return "text", true
+	}
+	if d, base := domainOf(p.cur, c.Type); d != nil && p.goneFns[d.Signature()] {
+		return base, true
 	}
 	return "", false
 }

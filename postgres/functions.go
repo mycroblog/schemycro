@@ -12,8 +12,9 @@ import (
 )
 
 // inspectFunctions reads the functions and procedures of the schema s.Name into s, with what
-// they read and call, what calls them, and what Restore needs. The members of an extension are
-// left out; an aggregate or a window function is refused.
+// they read and call, what calls them, and what Restore needs. The members of an extension, and
+// the functions PostgreSQL creates with a type (the constructors of a range type), are left out;
+// an aggregate or a window function is refused.
 func inspectFunctions(ctx context.Context, q querier, s *schemycro.Schema) error {
 	err := scan(ctx, q, `
 SELECT p.proname, oidvectortypes(p.proargtypes), p.prokind::text, quote_ident(n.nspname),
@@ -21,7 +22,7 @@ SELECT p.proname, oidvectortypes(p.proargtypes), p.prokind::text, quote_ident(n.
        COALESCE(pg_get_function_result(p.oid), ''), pg_get_function_arguments(p.oid)
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = $1 AND NOT EXISTS (
-  SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+  SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i'))
 ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		f := &schemycro.Function{}
 		var kind, qualifier string
@@ -68,7 +69,8 @@ WHERE n.nspname = $1 ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 	}
 
 	// What calls a function, or uses an operator, an operator class, a text search object or a
-	// type, of the schema: a column of the domain or type, a domain, a type, a default
+	// type, of the schema: a column of the domain or type, an index or a constraint on such a
+	// column, a domain, a type, a range type, a default
 	// or generation expression, a constraint, an index, a statistics object, a policy, a rule, a
 	// view, or a function.
 	err = scan(ctx, q, `
@@ -100,6 +102,12 @@ WITH f AS (
   WHERE n.nspname = $1 AND t.typtype = 'c' AND t.typarray = a.oid
     AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c')
   UNION ALL
+  SELECT 'pg_type'::regclass, x.oid, 'range ' || t.typname || '()'
+  FROM pg_range r JOIN pg_type t ON t.oid = r.rngtypid JOIN pg_namespace n ON n.oid = t.typnamespace
+  JOIN pg_type m ON m.oid = r.rngmultitypid
+  JOIN pg_type x ON x.oid IN (t.oid, t.typarray, m.oid, m.typarray)
+  WHERE n.nspname = $1
+  UNION ALL
   SELECT 'pg_ts_config'::regclass, c.oid, 'text search configuration ' || c.cfgname || '()'
   FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace WHERE n.nspname = $1
   UNION ALL
@@ -120,6 +128,9 @@ UNION ALL
 SELECT 'type', c.relname, '', d.signature
 FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid AND c.relkind = 'c' AND d.objsubid > 0
 UNION ALL
+SELECT 'range', t.typname, '', d.signature
+FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'r'
+UNION ALL
 SELECT 'domain', t.typname, '', d.signature
 FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'd'
 UNION ALL
@@ -134,6 +145,19 @@ UNION ALL
 SELECT 'index', t.relname, i.relname, d.signature
 FROM d JOIN pg_class i ON d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'
 JOIN pg_index x ON x.indexrelid = i.oid JOIN pg_class t ON t.oid = x.indrelid
+UNION ALL
+SELECT 'index', t.relname, i.relname, f.signature
+FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid
+JOIN pg_namespace n ON n.oid = t.relnamespace
+JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = ANY (x.indkey)
+JOIN f ON f.classid = 'pg_type'::regclass AND f.oid = a.atttypid
+WHERE n.nspname = $1
+UNION ALL
+SELECT 'constraint', c.relname, con.conname, f.signature
+FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY (con.conkey)
+JOIN f ON f.classid = 'pg_type'::regclass AND f.oid = a.atttypid
+WHERE n.nspname = $1 AND con.contype <> 'f'
 UNION ALL
 SELECT 'statistics', c.relname, x.stxname, d.signature
 FROM d JOIN pg_statistic_ext x ON d.classid = 'pg_statistic_ext'::regclass AND x.oid = d.objid
@@ -165,7 +189,7 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		case "constraint":
 			if t := s.Table(owner); t != nil {
 				for _, k := range t.Constraints {
-					if k.Name == object {
+					if k.Name == object && !slices.Contains(k.Functions, signature) {
 						k.Functions = append(k.Functions, signature)
 					}
 				}
@@ -178,6 +202,12 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 			for _, t := range s.Types {
 				if t.Name == owner && !slices.Contains(t.Functions, signature) {
 					t.Functions = append(t.Functions, signature)
+				}
+			}
+		case "range":
+			for _, r := range s.Ranges {
+				if r.Name == owner && !slices.Contains(r.Functions, signature) {
+					r.Functions = append(r.Functions, signature)
 				}
 			}
 		case "domain":
@@ -205,7 +235,7 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 			} else if m := s.MaterializedView(owner); m != nil {
 				i = m.Index(object)
 			}
-			if i != nil {
+			if i != nil && !slices.Contains(i.Functions, signature) {
 				i.Functions = append(i.Functions, signature)
 			}
 		case "view":
