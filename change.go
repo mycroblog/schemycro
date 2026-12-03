@@ -89,6 +89,13 @@ const (
 	// ChangeView changes the query or the options of a view.
 	ChangeView ChangeKind = "change view"
 
+	// AddTrigger adds a trigger to a table or a view.
+	AddTrigger ChangeKind = "add trigger"
+	// DropTrigger drops a trigger.
+	DropTrigger ChangeKind = "drop trigger"
+	// ChangeTrigger changes the definition of a trigger.
+	ChangeTrigger ChangeKind = "change trigger"
+
 	// AddFunction adds a function or a procedure.
 	AddFunction ChangeKind = "add function"
 	// DropFunction drops a function or a procedure.
@@ -110,13 +117,13 @@ type Change struct {
 	// Table is the table or the view the change is about, or the signature of the function
 	// (see Function.Signature).
 	Table string
-	// Object is the column, constraint, or index the change is about: a constraint's name, or
+	// Object is the column, constraint, index, or trigger the change is about: a constraint's name, or
 	// the column of an unnamed SQLite column constraint. It is empty for a change of the table
 	// itself and for an unnamed SQLite table constraint.
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
-	// type, a default, an expression, or the definition of a constraint, an index, a view, or a
-	// function.
+	// type, a default, an expression, or the definition of a constraint, an index, a view, a
+	// trigger, or a function.
 	From string
 	To   string
 }
@@ -152,9 +159,10 @@ func SortChanges(changes []Change) {
 
 // Diff lists the changes that turn current into desired, sorted by SortChanges. Tables, views
 // and columns are matched by name, functions by signature, indexes by name, and constraints by
-// Constraint.Key. A table that is added or dropped is one change, without its columns,
-// constraints, or indexes. A view changes when its query or its options do, and a function when
-// its definition does.
+// Constraint.Key, triggers by name within their table or view. A table that is added or dropped
+// is one change, without its columns, constraints, indexes, or triggers, and so is a view. A view
+// changes when its query or its options do, and a function or a trigger when its definition
+// does.
 func Diff(current, desired *Schema) []Change {
 	var out []Change
 	for _, cf := range current.Functions {
@@ -181,6 +189,9 @@ func Diff(current, desired *Schema) []Change {
 			out = append(out, Change{Kind: AddView, Table: dv.Name, To: viewDef(dv)})
 		case viewDef(cv) != viewDef(dv):
 			out = append(out, Change{Kind: ChangeView, Table: dv.Name, From: viewDef(cv), To: viewDef(dv)})
+			out = append(out, diffTriggers(dv.Name, cv.Triggers, dv.Triggers)...)
+		default:
+			out = append(out, diffTriggers(dv.Name, cv.Triggers, dv.Triggers)...)
 		}
 	}
 	for _, ct := range current.Tables {
@@ -276,6 +287,25 @@ func diffTable(ct, dt *Table) []Change {
 			add(ChangeUniqueIndex, d.Name, i.Def, d.Def)
 		default:
 			add(ChangeIndex, d.Name, i.Def, d.Def)
+		}
+	}
+	return append(out, diffTriggers(dt.Name, ct.Triggers, dt.Triggers)...)
+}
+
+// diffTriggers lists the changes between the triggers of the table or view named on.
+func diffTriggers(on string, current, desired []*Trigger) []Change {
+	var out []Change
+	for _, c := range current {
+		if trigger(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropTrigger, Table: on, Object: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		switch c := trigger(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddTrigger, Table: on, Object: d.Name, To: d.Def})
+		case c.Def != d.Def:
+			out = append(out, Change{Kind: ChangeTrigger, Table: on, Object: d.Name, From: c.Def, To: d.Def})
 		}
 	}
 	return out
