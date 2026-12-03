@@ -14,12 +14,24 @@ import (
 // commentable is an object of a schema that can carry a comment: its key, as Change.Object
 // names it for ChangeComment; its target, as COMMENT ON takes it; its comment; and the
 // statements that drop it, or that drop what it belongs to, and the ALTER TABLE actions that do
-// (see altered), which take its comment away.
+// (see altered), which take its comment and its privileges away. One that can have privileges
+// also has those (see privileges).
 type commentable struct {
 	key, target string
 	comment     *string
 	drops       []string
 	alters      [][2]string
+	granted
+}
+
+// granted is what an object that can have privileges needs to change them: the object as GRANT
+// takes it, and its column for a column; its privileges, its default ones and its owner; and
+// whether it keeps its owner when the plan creates it again, as Restore gives it back.
+type granted struct {
+	grant, column        string
+	privileges, defaults *[]string
+	owner                *string
+	restored             bool
 }
 
 // commentables lists the objects of s that can carry a comment. drops gives the statements
@@ -29,6 +41,8 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 	add := func(key, target string, comment *string, drops ...string) {
 		out = append(out, commentable{key: key, target: target, comment: comment, drops: drops})
 	}
+	// grants gives the object added last what changing its privileges needs.
+	grants := func(g granted) { out[len(out)-1].granted = g }
 	// altering adds an object that the ALTER TABLE action of the table drops.
 	altering := func(key, target string, comment *string, alter, action string) {
 		out = append(out, commentable{key: key, target: target, comment: comment, alters: [][2]string{{alter, action}}})
@@ -37,9 +51,13 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 		table := quoteIdent(t.Name)
 		alter := "ALTER TABLE " + table
 		add("table "+t.Name, "TABLE "+table, &t.Comment)
+		grants(granted{grant: "TABLE " + table, privileges: &t.Privileges, defaults: &t.DefaultPrivileges, owner: &t.Owner})
 		for _, c := range t.Columns {
 			altering("column "+t.Name+"."+c.Name, "COLUMN "+table+"."+quoteIdent(c.Name), &c.Comment,
 				alter, "DROP COLUMN "+quoteIdent(c.Name))
+			// A column added again belongs to the same table, and so to its owner.
+			grants(granted{grant: "TABLE " + table, column: quoteIdent(c.Name), privileges: &c.Privileges, owner: &t.Owner,
+				restored: true})
 		}
 		for _, k := range t.Constraints {
 			altering("constraint "+t.Name+"."+k.Name, "CONSTRAINT "+quoteIdent(k.Name)+" ON "+table, &k.Comment,
@@ -68,8 +86,12 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 		name := quoteIdent(v.Name)
 		drop := "DROP " + strings.ToUpper(kind) + " " + name
 		add(kind+" "+v.Name, strings.ToUpper(kind)+" "+name, &v.Comment, drop)
+		grants(granted{grant: "TABLE " + name, privileges: &v.Privileges, defaults: &v.DefaultPrivileges, owner: &v.Owner,
+			restored: true})
 		for _, c := range v.Columns {
 			add("column "+v.Name+"."+c.Name, "COLUMN "+name+"."+quoteIdent(c.Name), &c.Comment, drop)
+			grants(granted{grant: "TABLE " + name, column: quoteIdent(c.Name), privileges: &c.Privileges,
+				owner: &v.Owner, restored: true})
 		}
 		for _, tg := range v.Triggers {
 			add("trigger "+v.Name+"."+tg.Name, "TRIGGER "+quoteIdent(tg.Name)+" ON "+name, &tg.Comment,
@@ -93,6 +115,8 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 	for _, f := range s.Functions {
 		routine := quoteIdent(f.Name) + "(" + f.Args + ")"
 		add(f.Signature(), "ROUTINE "+routine, &f.Comment, "DROP ROUTINE "+routine)
+		grants(granted{grant: "ROUTINE " + routine, privileges: &f.Privileges, defaults: &f.DefaultPrivileges, owner: &f.Owner,
+			restored: true})
 	}
 	for _, c := range s.Collations {
 		// A collation that changes is renamed, and created again.
@@ -118,6 +142,7 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 	for _, d := range s.Domains {
 		name := quoteIdent(d.Name)
 		standIn(d.Signature(), "DOMAIN "+name, &d.Comment)
+		grants(granted{grant: "DOMAIN " + name, privileges: &d.Privileges, defaults: &d.DefaultPrivileges, owner: &d.Owner})
 		for _, k := range d.Checks {
 			add("constraint "+d.Name+"."+k.Name, "CONSTRAINT "+quoteIdent(k.Name)+" ON DOMAIN "+name, &k.Comment,
 				drops[d.Signature()], "ALTER DOMAIN "+name+" DROP CONSTRAINT "+quoteIdent(k.Name))
@@ -126,15 +151,20 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 	for _, t := range s.Types {
 		name := quoteIdent(t.Name)
 		standIn(t.Signature(), "TYPE "+name, &t.Comment)
+		grants(granted{grant: "TYPE " + name, privileges: &t.Privileges, defaults: &t.DefaultPrivileges, owner: &t.Owner})
 		for _, a := range t.Attributes {
 			add("column "+t.Name+"."+a.Name, "COLUMN "+name+"."+quoteIdent(a.Name), &a.Comment, drops[t.Signature()])
 		}
 	}
 	for _, r := range s.Ranges {
 		standIn(r.Signature(), "TYPE "+quoteIdent(r.Name), &r.Comment)
+		grants(granted{grant: "TYPE " + quoteIdent(r.Name), privileges: &r.Privileges, defaults: &r.DefaultPrivileges,
+			owner: &r.Owner})
 	}
 	for _, q := range s.Sequences {
 		standIn(q.Signature(), "SEQUENCE "+quoteIdent(q.Name), &q.Comment)
+		grants(granted{grant: "SEQUENCE " + quoteIdent(q.Name), privileges: &q.Privileges, defaults: &q.DefaultPrivileges,
+			owner: &q.Owner})
 	}
 	return out
 }
@@ -221,6 +251,12 @@ func altered(stmts []string, alter, action string) bool {
 	})
 }
 
+// dropped reports whether stmts drop the object c, or what it belongs to.
+func (c commentable) dropped(stmts []string) bool {
+	return slices.ContainsFunc(c.drops, func(drop string) bool { return drop != "" && slices.Contains(stmts, drop) }) ||
+		slices.ContainsFunc(c.alters, func(a [2]string) bool { return altered(stmts, a[0], a[1]) })
+}
+
 // comments returns the COMMENT ON statements that bring the comments of the objects of cur to
 // those of des, given the statements before them: an object that comes, or that stmts drop and
 // create again, gets its comment; one that stays gets its comment when it changes, and loses it.
@@ -232,10 +268,8 @@ func comments(cur, des *schemycro.Schema, drops map[string]string, stmts []strin
 	var out []string
 	for _, d := range commentables(des, drops) {
 		c, ok := current[d.key]
-		dropped := ok && (slices.ContainsFunc(c.drops, func(drop string) bool { return drop != "" && slices.Contains(stmts, drop) }) ||
-			slices.ContainsFunc(c.alters, func(a [2]string) bool { return altered(stmts, a[0], a[1]) }))
 		switch {
-		case !ok || dropped:
+		case !ok || c.dropped(stmts):
 			if *d.comment != "" {
 				out = append(out, "COMMENT ON "+d.target+" IS "+quoteLiteral(*d.comment))
 			}

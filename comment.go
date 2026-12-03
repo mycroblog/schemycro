@@ -2,26 +2,37 @@
 
 package schemycro
 
+import (
+	"slices"
+	"strings"
+)
+
 // commented is an object that can carry a comment: the name of the table, view or other object
-// it is or belongs to, its key (see comments), and its comment.
+// it is or belongs to, its key (see comments), its comment, and its privileges if it can have
+// some.
 type commented struct {
 	table, key, comment string
+	privileges          *[]string
 }
 
-// comments lists the objects of s that can carry a comment. A key names the object and its kind,
-// such as "table t", "column t.c" (of a table, a view, a materialized view or a composite type),
-// "constraint t.k" (of a table or a domain), "index i", "trigger t.x", or the Signature of a
-// function, a domain, a type or another object that has one.
+// comments lists the objects of s that can carry a comment, and the privileges of those that
+// can have some. A key names the object and its kind, such as "table t", "column t.c" (of a
+// table, a view, a materialized view or a composite type), "constraint t.k" (of a table or a
+// domain), "index i", "trigger t.x", or the Signature of a function, a domain, a type or another
+// object that has one.
 func comments(s *Schema) []commented {
 	var out []commented
-	add := func(table, key, comment string) { out = append(out, commented{table, key, comment}) }
+	add := func(table, key, comment string) { out = append(out, commented{table, key, comment, nil}) }
+	granted := func(table, key, comment string, privileges *[]string) {
+		out = append(out, commented{table, key, comment, privileges})
+	}
 	columns := func(owner string, cs []*Column) {
 		for _, c := range cs {
-			add(owner, "column "+owner+"."+c.Name, c.Comment)
+			granted(owner, "column "+owner+"."+c.Name, c.Comment, &c.Privileges)
 		}
 	}
 	for _, t := range s.Tables {
-		add(t.Name, "table "+t.Name, t.Comment)
+		granted(t.Name, "table "+t.Name, t.Comment, &t.Privileges)
 		columns(t.Name, t.Columns)
 		for _, k := range t.Constraints {
 			add(t.Name, "constraint "+t.Name+"."+k.Name, k.Comment)
@@ -43,7 +54,7 @@ func comments(s *Schema) []commented {
 		}
 	}
 	view := func(kind string, v *View) {
-		add(v.Name, kind+" "+v.Name, v.Comment)
+		granted(v.Name, kind+" "+v.Name, v.Comment, &v.Privileges)
 		columns(v.Name, v.Columns)
 		for _, tg := range v.Triggers {
 			add(v.Name, "trigger "+v.Name+"."+tg.Name, tg.Comment)
@@ -62,7 +73,7 @@ func comments(s *Schema) []commented {
 		}
 	}
 	for _, f := range s.Functions {
-		add(f.Signature(), f.Signature(), f.Comment)
+		granted(f.Signature(), f.Signature(), f.Comment, &f.Privileges)
 	}
 	for _, c := range s.Collations {
 		add(c.Name, "collation "+c.Name, c.Comment)
@@ -83,20 +94,51 @@ func comments(s *Schema) []commented {
 		add(c.Name, c.Signature(), c.Comment)
 	}
 	for _, d := range s.Domains {
-		add(d.Name, d.Signature(), d.Comment)
+		granted(d.Name, d.Signature(), d.Comment, &d.Privileges)
 		for _, k := range d.Checks {
 			add(d.Name, "constraint "+d.Name+"."+k.Name, k.Comment)
 		}
 	}
 	for _, t := range s.Types {
-		add(t.Name, t.Signature(), t.Comment)
-		columns(t.Name, t.Attributes)
+		granted(t.Name, t.Signature(), t.Comment, &t.Privileges)
+		for _, a := range t.Attributes {
+			add(t.Name, "column "+t.Name+"."+a.Name, a.Comment)
+		}
 	}
 	for _, r := range s.Ranges {
-		add(r.Name, r.Signature(), r.Comment)
+		granted(r.Name, r.Signature(), r.Comment, &r.Privileges)
 	}
 	for _, q := range s.Sequences {
-		add(q.Name, q.Signature(), q.Comment)
+		granted(q.Name, q.Signature(), q.Comment, &q.Privileges)
+	}
+	return out
+}
+
+// privilegesText writes privileges as a change shows them.
+func privilegesText(p []string) string {
+	if len(p) == 0 {
+		return "none"
+	}
+	return strings.Join(p, ", ")
+}
+
+// diffPrivileges lists the changes of the privileges of the objects both schemas have that can
+// have some, as diffComments does for comments.
+func diffPrivileges(current, desired *Schema) []Change {
+	cur := map[string]*[]string{}
+	for _, c := range comments(current) {
+		cur[c.key] = c.privileges
+	}
+	var out []Change
+	for _, d := range comments(desired) {
+		c, ok := cur[d.key]
+		if !ok || c == nil || d.privileges == nil {
+			continue
+		}
+		if !slices.Equal(*c, *d.privileges) {
+			out = append(out, Change{Kind: ChangePrivileges, Table: d.table, Object: d.key,
+				From: privilegesText(*c), To: privilegesText(*d.privileges)})
+		}
 	}
 	return out
 }
