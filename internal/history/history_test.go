@@ -254,43 +254,57 @@ func TestHistorySQLite(t *testing.T) {
 	dir := repo(t)
 	ctx := t.Context()
 	revs := history(t, dir, "sqlite")
-	open := func() (*sql.DB, *sql.Conn) {
+	// fromEmpty returns a new in-memory database holding r applied from empty.
+	fromEmpty := func(r revision) (*sql.Conn, error) {
 		db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
 		if err != nil {
 			t.Fatal(err)
 		}
 		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = db.Close() })
 		c, err := db.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return db, c
+		t.Cleanup(func() { _ = c.Close() })
+		_, err = c.ExecContext(ctx, r.ddl)
+		return c, err
+	}
+	// prev holds the revision of the last pair applied from empty, which is the old revision of
+	// the next pair; nil if applying it failed.
+	prev, err := fromEmpty(revs[0])
+	if err != nil {
+		prev = nil
 	}
 	failed := 0
 	for i := 1; i < len(revs); i++ {
 		old, nw := revs[i-1], revs[i]
+		target := prev
+		fresh, freshErr := fromEmpty(nw)
+		prev = fresh
+		if freshErr != nil {
+			prev = nil
+		}
 		err := func() error {
-			var dbs []*sql.DB
-			var conns []*sql.Conn
-			for range 3 {
-				db, c := open()
-				dbs, conns = append(dbs, db), append(conns, c)
-			}
-			defer func() {
-				for i := range conns {
-					_ = conns[i].Close()
-					_ = dbs[i].Close()
+			if target == nil {
+				var err error
+				if target, err = fromEmpty(old); err != nil {
+					return fmt.Errorf("old schema from empty: %w", err)
 				}
-			}()
-			if _, err := conns[0].ExecContext(ctx, old.ddl); err != nil {
-				return fmt.Errorf("old schema from empty: %w", err)
 			}
-			if _, err := conns[1].ExecContext(ctx, nw.ddl); err != nil {
-				return fmt.Errorf("new schema from empty: %w", err)
+			if freshErr != nil {
+				return fmt.Errorf("new schema from empty: %w", freshErr)
+			}
+			dev, err := fromEmpty(revision{})
+			if err != nil {
+				return err
 			}
 			d := sqlite.New()
-			return pair{d: d, target: conns[0], fresh: conns[1], dev: conns[2], freshDialect: d}.check(ctx, nw.ddl)
+			return pair{d: d, target: target, fresh: fresh, dev: dev, freshDialect: d}.check(ctx, nw.ddl)
 		}()
+		if target != nil {
+			_ = target.Close()
+		}
 		if err != nil {
 			failed++
 			t.Errorf("sqlite %s..%s: %v", old.rev, nw.rev, err)
@@ -319,14 +333,18 @@ func TestHistoryPostgres(t *testing.T) {
 		}
 		return c
 	}
-	target, fresh, dev := conn(), conn(), conn()
+	c, dev := conn(), conn()
+	// Two schemas take turns: the one that holds the new revision applied from empty for a
+	// pair is the target of the next pair.
+	schemas := [2]string{"history_a", "history_b"}
 	defer func() {
-		for _, c := range []*sql.Conn{target, fresh, dev} {
-			_, _ = c.ExecContext(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS history_target CASCADE; DROP SCHEMA IF EXISTS history_fresh CASCADE")
-			_ = c.Close()
+		for _, name := range schemas {
+			_, _ = c.ExecContext(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS "+name+" CASCADE")
 		}
+		_ = c.Close()
+		_ = dev.Close()
 	}()
-	reset := func(c *sql.Conn, name string, r revision) error {
+	fromEmpty := func(name string, r revision) error {
 		if _, err := c.ExecContext(ctx, "RESET search_path; DROP SCHEMA IF EXISTS "+name+" CASCADE; CREATE SCHEMA "+name); err != nil {
 			return err
 		}
@@ -344,26 +362,33 @@ func TestHistoryPostgres(t *testing.T) {
 		_, err := c.ExecContext(ctx, "RESET search_path")
 		return err
 	}
+	// ready reports whether the target schema holds the old revision of the next pair.
+	target := 0
+	ready := fromEmpty(schemas[target], revs[0]) == nil
 	failed := 0
 	for i := 1; i < len(revs); i++ {
 		old, nw := revs[i-1], revs[i]
+		freshName := schemas[1-target]
+		freshErr := fromEmpty(freshName, nw)
 		err := func() error {
-			if err := reset(target, "history_target", old); err != nil {
-				return fmt.Errorf("old schema from empty: %w", err)
+			if !ready {
+				if err := fromEmpty(schemas[target], old); err != nil {
+					return fmt.Errorf("old schema from empty: %w", err)
+				}
 			}
-			if err := reset(fresh, "history_fresh", nw); err != nil {
-				return fmt.Errorf("new schema from empty: %w", err)
+			if freshErr != nil {
+				return fmt.Errorf("new schema from empty: %w", freshErr)
 			}
 			// The bootstrap runs on the target before the plan, as my schema apply does.
 			if nw.boot != "" {
-				if _, err := target.ExecContext(ctx, nw.boot); err != nil {
+				if _, err := c.ExecContext(ctx, nw.boot); err != nil {
 					return fmt.Errorf("bootstrap: %w", err)
 				}
 			}
 			p := pair{
-				d:      postgres.New("history_target"),
-				target: target, fresh: fresh, dev: dev,
-				freshDialect: postgres.New("history_fresh"),
+				d:      postgres.New(schemas[target]),
+				target: c, fresh: c, dev: dev,
+				freshDialect: postgres.New(freshName),
 			}
 			return p.check(ctx, nw.ddl)
 		}()
@@ -371,6 +396,7 @@ func TestHistoryPostgres(t *testing.T) {
 			failed++
 			t.Errorf("postgres %s..%s: %v", old.rev, nw.rev, err)
 		}
+		target, ready = 1-target, freshErr == nil
 	}
 	t.Logf("postgres: %d pairs, %d failed", len(revs)-1, failed)
 }
