@@ -102,6 +102,9 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	p.foreignKeys()
 	var dropIdx, dropTables, addIdx []string
 	after := afterCommit{indexes: map[string]bool{}, constraints: map[string]bool{}}
+	// built holds the tables and materialized views that stay whose indexes the transaction
+	// builds.
+	built := map[string]bool{}
 	for _, dt := range des.Tables {
 		ct := cur.Table(dt.Name)
 		if ct == nil {
@@ -116,6 +119,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			if p.rebuilt[dt.Name] || p.calls(i.DependsOn, p.goneFns) || p.calls(i.DependsOn, p.replacedFns) {
 				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
 				addIdx = append(addIdx, di.Def)
+				built[dt.Name] = true
 			}
 		}
 	}
@@ -130,6 +134,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 				(p.calls(i.DependsOn, p.goneFns) || p.calls(i.DependsOn, p.replacedFns)) {
 				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
 				addIdx = append(addIdx, di.Def)
+				built[m.Name] = true
 			}
 		}
 	}
@@ -158,6 +163,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 				after.indexes[c.Object] = true
 			} else {
 				addIdx = append(addIdx, dt.Index(c.Object).Def)
+				built[c.Table] = true
 			}
 		}
 		switch c.Kind {
@@ -244,9 +250,103 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	return &schemycro.Plan{
-		Changes: changes, Statements: inTx,
+		Changes: changes, Statements: inTx, Blocking: p.blocking(built, lastDomains, inTx),
 		AfterCommit: slices.Concat(after.dropIdx, after.addIdx, after.validate, after.notNull, after.addCons, comments),
 	}, nil
+}
+
+// blocking returns, sorted, the tables and materialized views that stay and that the
+// transaction of the plan rewrites or reads in full while it holds a lock that blocks writes
+// to them (see schemycro.Plan.Blocking), given those whose indexes it builds, the statements
+// that change domains after the tables, and the statements of the transaction.
+func (p *planner) blocking(built map[string]bool, domains, stmts []string) []string {
+	out := map[string]bool{}
+	for name := range built {
+		out[name] = true
+	}
+	// holders are the signatures of the domains that the transaction checks again, and of the
+	// types and domains that hold one.
+	holders := map[string]bool{}
+	for _, s := range domains {
+		for _, d := range p.des.Domains {
+			alter := "ALTER DOMAIN " + quoteIdent(d.Name) + " "
+			if s == alter+"SET NOT NULL" || strings.HasPrefix(s, alter+"ADD CONSTRAINT ") && !strings.HasSuffix(s, " NOT VALID") {
+				holders[d.Signature()] = true
+			}
+		}
+	}
+	held := func(fns []string) bool { return slices.ContainsFunc(fns, func(f string) bool { return holders[f] }) }
+	for more := len(holders) > 0; more; {
+		more = false
+		for _, d := range p.cur.Domains {
+			if !holders[d.Signature()] && held(d.DependsOn) {
+				holders[d.Signature()], more = true, true
+			}
+		}
+		for _, t := range p.cur.Types {
+			if !holders[t.Signature()] && held(t.DependsOn) {
+				holders[t.Signature()], more = true, true
+			}
+		}
+		for _, r := range p.cur.Ranges {
+			if !holders[r.Signature()] && held(r.DependsOn) {
+				holders[r.Signature()], more = true, true
+			}
+		}
+	}
+	for _, dt := range p.des.Tables {
+		ct := p.cur.Table(dt.Name)
+		if ct == nil {
+			continue
+		}
+		if slices.ContainsFunc(ct.Columns, func(c *schemycro.Column) bool { return held(c.DependsOn) }) {
+			out[dt.Name] = true
+		}
+		for _, a := range slices.Concat(p.pre[dt.Name], p.alter[dt.Name], p.addFK[dt.Name]) {
+			if scans(a, dt) {
+				out[dt.Name] = true
+			}
+			for _, k := range dt.Constraints {
+				if k.Kind == schemycro.ForeignKey && a == addConstraint(k) && p.cur.Table(k.References) != nil {
+					out[k.References] = true // its lock blocks writes to the referenced table too
+				}
+			}
+		}
+		alter := "ALTER TABLE " + quoteIdent(dt.Name) + "\n"
+		if slices.ContainsFunc(stmts, func(s string) bool {
+			return strings.HasPrefix(s, alter) && (strings.Contains(s, "  SET LOGGED") || strings.Contains(s, "  SET UNLOGGED"))
+		}) {
+			out[dt.Name] = true
+		}
+	}
+	for _, m := range p.des.MaterializedViews {
+		if p.cur.MaterializedView(m.Name) != nil && p.goneViews[m.Name] {
+			out[m.Name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(out))
+}
+
+// scans reports whether the action a of an ALTER TABLE on dt rewrites the table or reads it in
+// full: a change of column type, SET NOT NULL, a constraint that is checked or whose index is
+// built, a column added with a stored generation expression, an identity or a default that
+// calls a function, or a stored generation expression set.
+func scans(a string, dt *schemycro.Table) bool {
+	if def, ok := strings.CutPrefix(a, "ADD CONSTRAINT "); ok {
+		return !strings.HasSuffix(def, " NOT VALID") && !strings.Contains(def, "NOT ENFORCED")
+	}
+	for _, c := range dt.Columns {
+		col := quoteIdent(c.Name) + " "
+		switch {
+		case strings.HasPrefix(a, "ALTER COLUMN "+col+"TYPE "), a == "ALTER COLUMN "+col+"SET NOT NULL":
+			return true
+		case strings.HasPrefix(a, "ADD COLUMN "+col):
+			return c.Generated != "" && c.GeneratedStored || c.Identity != "" || strings.Contains(c.Default, "(")
+		case strings.HasPrefix(a, "ALTER COLUMN "+col+"SET EXPRESSION "):
+			return c.GeneratedStored
+		}
+	}
+	return false
 }
 
 // afterCommit holds the statements of an online plan that run after its transaction, in this

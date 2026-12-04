@@ -352,3 +352,30 @@ func TestApplyRefusesStatementsAfterTheCommit(t *testing.T) {
 		t.Errorf("%d tables of the refused plan exist", n)
 	}
 }
+
+func TestBlocking(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, to string
+		want           []string
+	}{
+		{"rebuild", "CREATE TABLE t (a integer)", "CREATE TABLE t (a text)", []string{"t"}},
+		{"index", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer); CREATE INDEX t_a ON t (a)", []string{"t"}},
+		{"changed index", "CREATE TABLE t (a integer, b integer); CREATE INDEX t_a ON t (a)",
+			"CREATE TABLE t (a integer, b integer); CREATE INDEX t_a ON t (a, b)", []string{"t"}},
+		{"drop index", "CREATE TABLE t (a integer); CREATE INDEX t_a ON t (a)", "CREATE TABLE t (a integer)", nil},
+		{"column", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer, b integer)", nil},
+		{"column with a check", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer, b integer CHECK (b > 0))", []string{"t"}},
+		{"new table", "", "CREATE TABLE t (a integer); CREATE INDEX t_a ON t (a)", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := open(t, tc.from)
+			p := plan(t, c, tc.to)
+			if !slices.Equal(p.Blocking, tc.want) {
+				t.Errorf("Blocking = %q, want %q", p.Blocking, tc.want)
+			}
+			if err := sqlite.New().Apply(t.Context(), c, p); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

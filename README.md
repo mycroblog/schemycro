@@ -232,6 +232,14 @@ the changes that lose data.
 | Comment | `ChangeComment` (`Object` names the object, such as `table t` or `column t.c`) |
 | Privileges | `ChangePrivileges` (`Object` names the object, as for comments) |
 
+`Plan.Blocking` lists the tables and materialized views that the plan rewrites or reads in full while it holds a
+lock that blocks writes to them (or reads, for a materialized view it creates again): a column type change, a
+rebuilt table (SQLite) or columns cast around a type change (PostgreSQL), a column added with a stored generation
+expression, an identity or a default that calls a function, `SET NOT NULL`, `SET LOGGED`/`UNLOGGED`, a check, a
+foreign key (both tables) or a domain check validated in the transaction, an index built in the transaction, and a
+materialized view created again. An online plan moves most of these out of the transaction (see above), and they
+leave the list.
+
 These kinds can fail on existing rows: `AddNotNullColumn`, `SetColumnNotNull`, `AddUniqueIndex`,
 `ChangeUniqueIndex`, `AddCheck`, `ChangeCheck`, `AddExclusion`, `ChangeExclusion`, `ChangeCollation`,
 `SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`, `ChangeTypeAttribute`, `ChangeRange`, `ChangeBaseType`
