@@ -165,7 +165,8 @@ type standIns struct {
 // cannot change: all of an operator, class or family, and the base type and collation of a
 // domain, which the plan drops and creates again with what uses it when they change; the template of a dictionary and the parser of a
 // configuration, which the plan otherwise changes in place (see alterTextSearch). It adds the
-// statements that create and drop them to in.
+// statements that create them to in, and those that drop them unless in has them: the planner
+// calls it with the current schema first, then with the desired one.
 func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	out := *s
 	out.Functions = slices.Clone(s.Functions)
@@ -173,7 +174,11 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	add := func(sig, def, fixed string, create []string, drop string, fns []string) {
 		name, args, _ := strings.Cut(strings.TrimSuffix(sig, ")"), "(")
 		out.Functions = append(out.Functions, &schemycro.Function{Name: name, Args: args, Def: def, Returns: fixed, Functions: fns})
-		in.create[sig], in.drop[sig] = create, drop
+		in.create[sig] = create
+		// The statement that drops an object is that of the first schema, which has it.
+		if _, ok := in.drop[sig]; !ok {
+			in.drop[sig] = drop
+		}
 	}
 	for _, t := range s.Types {
 		// Its attributes change in place (see alterTypes).

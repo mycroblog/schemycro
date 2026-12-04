@@ -14,3 +14,7 @@ CREATE VIEW v AS SELECT id, ir_canon(i) AS ci, c FROM t;
 COMMENT ON FUNCTION ir_canon(ir) IS 'canon';
 COMMENT ON FUNCTION cr_canon(cr) IS 'kept';
 REVOKE EXECUTE ON FUNCTION cr_canon(cr) FROM PUBLIC;
+CREATE TYPE lr;
+CREATE FUNCTION lr_canon(lr) RETURNS lr LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical';
+CREATE TYPE lr AS RANGE (SUBTYPE = integer, CANONICAL = lr_canon);
+CREATE TABLE tl (r lr);
