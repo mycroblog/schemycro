@@ -197,9 +197,92 @@ func TestFailingApplyChangesNothing(t *testing.T) {
 	noScratchSchemas(t, c)
 }
 
+func TestEnumGainsLabelsInPlace(t *testing.T) {
+	p := converge(t,
+		`CREATE TYPE mood AS ENUM ('sad', 'ok'); CREATE TYPE blank AS ENUM ();
+		 CREATE TYPE pair AS (x text); CREATE DOMAIN d AS text;
+		 CREATE TABLE t (id integer PRIMARY KEY, m mood, n blank, p pair, v d, c text); CREATE INDEX t_m ON t (m);
+		 CREATE VIEW v AS SELECT m FROM t; INSERT INTO t VALUES (1, 'ok', NULL, ROW('x'), 'x', 'x')`,
+		`CREATE TYPE mood AS ENUM ('awful', 'sad', 'meh', 'ok', 'happy'); CREATE TYPE blank AS ENUM ('one', 'two');
+		 CREATE TYPE pair AS (x varchar(5)); CREATE DOMAIN d AS varchar(5);
+		 CREATE TABLE t (id integer PRIMARY KEY, m mood, n blank, p pair, v d, c varchar(5)); CREATE INDEX t_m ON t (m);
+		 CREATE VIEW v AS SELECT m FROM t`,
+		schemycro.AddEnumValue)
+	want := []string{
+		`ALTER TYPE "blank" ADD VALUE 'one'`,
+		`ALTER TYPE "blank" ADD VALUE 'two' AFTER 'one'`,
+		`ALTER TYPE "mood" ADD VALUE 'awful' BEFORE 'sad'`,
+		`ALTER TYPE "mood" ADD VALUE 'meh' AFTER 'sad'`,
+		`ALTER TYPE "mood" ADD VALUE 'happy' AFTER 'ok'`,
+	}
+	// A column, the composite type and the domain change their types, but hold neither enum type.
+	var got []string
+	for _, s := range p.Statements {
+		if strings.Contains(s, `"mood"`) || strings.Contains(s, `"blank"`) {
+			got = append(got, s)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("plan:\n%s\nwant, on the enum types:\n%s", strings.Join(p.Statements, ";\n"), strings.Join(want, ";\n"))
+	}
+}
+
+// TestEnumGainsALabelThatACastUses casts values that hold a label an enum type gains to it: of a
+// column, of an attribute of a composite type, and of a domain, whose type changes. PostgreSQL
+// refuses a label in the transaction that adds it, so the plan creates the types again.
+func TestEnumGainsALabelThatACastUses(t *testing.T) {
+	converge(t,
+		`CREATE TYPE e1 AS ENUM ('a'); CREATE TYPE e2 AS ENUM ('a'); CREATE TYPE e3 AS ENUM ('a');
+		 CREATE TYPE pair AS (x text); CREATE DOMAIN d AS text;
+		 CREATE TABLE t (id integer PRIMARY KEY, c text, p pair, v d, o1 e1, o2 e2, o3 e3);
+		 INSERT INTO t VALUES (1, 'b', ROW('b'), 'b', 'a', 'a', 'a')`,
+		`CREATE TYPE e1 AS ENUM ('a', 'b'); CREATE TYPE e2 AS ENUM ('a', 'b'); CREATE TYPE e3 AS ENUM ('a', 'b');
+		 CREATE TYPE pair AS (x e2); CREATE DOMAIN d AS e3;
+		 CREATE TABLE t (id integer PRIMARY KEY, c e1, p pair, v d, o1 e1, o2 e2, o3 e3)`,
+		schemycro.AddEnumValue, schemycro.ChangeColumnType, schemycro.ChangeTypeAttribute, schemycro.ChangeDomainType)
+}
+
+func TestEnumLabelHeldByARow(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TYPE mood AS ENUM ('sad', 'ok');
+		CREATE TABLE t (id integer PRIMARY KEY, m mood); INSERT INTO t VALUES (1, 'sad')`)
+	d := postgres.New(name)
+	des, err := d.Desired(ctx, c, `CREATE TYPE mood AS ENUM ('ok', 'happy');
+		CREATE TABLE t (id integer PRIMARY KEY, m mood)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(before, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Apply(ctx, c, p); err == nil {
+		t.Fatalf("Apply succeeded while a row holds a label that goes:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+	after, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := schemycro.Diff(before, after); len(diff) > 0 {
+		t.Errorf("a failed apply changed the schema: %v", diff)
+	}
+	var m string
+	if err := c.QueryRowContext(ctx, "SELECT m::text FROM "+name+".t").Scan(&m); err != nil {
+		t.Fatal(err)
+	}
+	if m != "sad" {
+		t.Errorf("the row holds %q after a failed apply, want sad", m)
+	}
+}
+
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
-		{"enum", "mood", "CREATE TYPE mood AS ENUM ('ok')"},
+		{"type", "shell", "CREATE TYPE shell"},
 		{"range type canonical function", "r", "CREATE TYPE r; " +
 			"CREATE FUNCTION r_canonical(r) RETURNS r LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical'; " +
 			"CREATE TYPE r AS RANGE (SUBTYPE = integer, CANONICAL = r_canonical)"},

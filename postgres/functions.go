@@ -108,6 +108,10 @@ WITH f AS (
   JOIN pg_type x ON x.oid IN (t.oid, t.typarray, m.oid, m.typarray)
   WHERE n.nspname = $1
   UNION ALL
+  SELECT 'pg_type'::regclass, x.oid, 'enum ' || t.typname || '()'
+  FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace JOIN pg_type x ON x.oid IN (t.oid, t.typarray)
+  WHERE n.nspname = $1 AND t.typtype = 'e'
+  UNION ALL
   SELECT 'pg_class'::regclass, c.oid, 'sequence ' || c.relname || '()'
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S'
   UNION ALL

@@ -35,6 +35,10 @@ type Schema struct {
 	// Functions lists of what uses one, columns of the range type or of its multirange type
 	// included, hold its Signature.
 	Ranges []*RangeType
+	// Enums are the enum types PostgreSQL's schema creates. They are empty on SQLite. The
+	// Functions lists of what uses one, columns of the type or of an array of it included, hold
+	// its Signature.
+	Enums []*EnumType
 	// Sequences are the sequences PostgreSQL's schema creates, those of serial columns included.
 	// They are empty on SQLite. The Functions lists of
 	// what uses one, defaults that call nextval on it included, hold its Signature.
@@ -70,6 +74,30 @@ type Sequence struct {
 
 // Signature identifies the sequence, such as "sequence orders_id_seq()".
 func (s *Sequence) Signature() string { return "sequence " + s.Name + "()" }
+
+// EnumType is a PostgreSQL enum type (CREATE TYPE ... AS ENUM).
+type EnumType struct {
+	Name string
+	// Labels are its labels, in their sort order.
+	Labels []string
+	// Def is the CREATE TYPE statement that creates it.
+	Def string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
+}
+
+// Signature identifies the enum type, such as "enum mood()".
+func (e *EnumType) Signature() string { return "enum " + e.Name + "()" }
 
 // RangeType is a PostgreSQL range type (CREATE TYPE ... AS RANGE).
 type RangeType struct {

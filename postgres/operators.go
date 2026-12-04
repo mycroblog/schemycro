@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"slices"
@@ -151,10 +152,13 @@ func lines(s string) []string {
 type standIns struct {
 	create map[string][]string
 	drop   map[string]string
+	// kept holds, by signature, the definition of cur that an enum type that gains labels in
+	// place keeps for the planner (see alterEnums).
+	kept map[string]string
 }
 
 // withStandIns returns a copy of s whose functions include, for the planner, one function for
-// each sequence, composite type, range type, domain, operator, operator class and family, and text search dictionary and configuration
+// each sequence, composite type, range type, enum type, domain, operator, operator class and family, and text search dictionary and configuration
 // of s,
 // with its Signature and what it uses, so that the plan creates each after what it uses and
 // before what uses it, and drops it in the reverse order. Its Returns is what CREATE OR REPLACE
@@ -181,6 +185,12 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	}
 	for _, r := range s.Ranges {
 		add(r.Signature(), r.Def, r.Def, []string{r.Def}, "DROP TYPE "+quoteIdent(r.Name), r.Functions)
+	}
+	for _, e := range s.Enums {
+		// One that gains labels in place stands for its current definition: the plan adds them
+		// apart (see alterEnums).
+		def := cmp.Or(in.kept[e.Signature()], e.Def)
+		add(e.Signature(), def, def, []string{e.Def}, "DROP TYPE "+quoteIdent(e.Name), nil)
 	}
 	for _, d := range s.Domains {
 		// What ALTER DOMAIN changes is left out of what the plan compares (see alterDomains).

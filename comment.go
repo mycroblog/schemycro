@@ -108,6 +108,9 @@ func comments(s *Schema) []commented {
 	for _, r := range s.Ranges {
 		granted(r.Name, r.Signature(), r.Comment, &r.Privileges)
 	}
+	for _, e := range s.Enums {
+		granted(e.Name, e.Signature(), e.Comment, &e.Privileges)
+	}
 	for _, q := range s.Sequences {
 		granted(q.Name, q.Signature(), q.Comment, &q.Privileges)
 	}
