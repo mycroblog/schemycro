@@ -1384,3 +1384,56 @@ func TestInvalidIndexIsBuiltAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlineConstraintsAreValidatedAfterTheCommit(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE p (id integer PRIMARY KEY); CREATE TABLE t (id integer PRIMARY KEY, pid integer, a integer);
+INSERT INTO p VALUES (1); INSERT INTO t VALUES (1, 1, 5), (2, 1, -1)`)
+	d := postgres.New(name, postgres.Online(time.Second))
+	des, err := d.Desired(ctx, c, `CREATE TABLE p (id integer PRIMARY KEY);
+CREATE TABLE t (id integer PRIMARY KEY, pid integer REFERENCES p, a integer CHECK (a > 0))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func() *schemycro.Plan {
+		t.Helper()
+		cur, err := d.Inspect(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.Plan(cur, des)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := plan()
+	tx := strings.Join(p.Statements, ";\n")
+	for _, s := range []string{`ADD CONSTRAINT "t_a_check" CHECK ((a > 0)) NOT VALID`, `ADD CONSTRAINT "t_pid_fkey" FOREIGN KEY (pid) REFERENCES p(id) NOT VALID`} {
+		if !strings.Contains(tx, s) {
+			t.Errorf("the transaction does not %s:\n%s", s, tx)
+		}
+	}
+	want := []string{"ALTER TABLE \"t\"\n  VALIDATE CONSTRAINT \"t_a_check\"", "ALTER TABLE \"t\"\n  VALIDATE CONSTRAINT \"t_pid_fkey\""}
+	if !slices.Equal(p.AfterCommit, want) {
+		t.Errorf("after the commit:\n%q\nwant\n%q", p.AfterCommit, want)
+	}
+	if err := d.Apply(ctx, c, p); err == nil || !strings.Contains(err.Error(), "t_a_check") {
+		t.Fatalf("Apply = %v, want the validation of t_a_check to fail", err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := cur.Table("t").Constraint("name t_a_check"); k == nil || !strings.HasSuffix(k.Def, " NOT VALID") {
+		t.Fatalf("t_a_check = %+v, want it NOT VALID", k)
+	}
+	exec(t, c, "UPDATE "+name+".t SET a = 1 WHERE a <= 0")
+	if err := d.Apply(ctx, c, plan()); err != nil {
+		t.Fatal(err)
+	}
+	if again := plan(); len(again.Changes) > 0 {
+		t.Errorf("did not converge: %v", again.Changes)
+	}
+}
