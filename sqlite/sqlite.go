@@ -442,6 +442,9 @@ func query(ctx context.Context, conn *sql.Conn, q, arg string, row func(*sql.Row
 // the plan increased the number of violations; violations present before the plan do not block
 // it.
 func (d *Dialect) Apply(ctx context.Context, conn *sql.Conn, p *schemycro.Plan) (err error) {
+	if len(p.AfterCommit) > 0 {
+		return errors.New("schemycro: SQLite runs no statements after the commit")
+	}
 	var fk bool
 	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil {
 		return err

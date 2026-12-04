@@ -337,3 +337,18 @@ func TestSQLText(t *testing.T) {
 		t.Errorf("the same table written differently differs: %v", diff)
 	}
 }
+
+func TestApplyRefusesStatementsAfterTheCommit(t *testing.T) {
+	c := open(t, "CREATE TABLE t (id integer PRIMARY KEY)")
+	p := &schemycro.Plan{Statements: []string{"CREATE TABLE u (id integer)"}, AfterCommit: []string{"CREATE TABLE v (id integer)"}}
+	if err := sqlite.New().Apply(t.Context(), c, p); err == nil {
+		t.Fatal("Apply ran a plan with statements after the commit")
+	}
+	var n int
+	if err := c.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_schema WHERE name IN ('u', 'v')").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d tables of the refused plan exist", n)
+	}
+}

@@ -15,7 +15,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mycroblog/schemycro"
 	"github.com/mycroblog/schemycro/internal/seal"
@@ -24,6 +26,10 @@ import (
 // Dialect is the PostgreSQL dialect for the tables of one schema.
 type Dialect struct {
 	schema string
+	// online reports whether the dialect makes online plans (see Online), and lockTimeout is the
+	// lock_timeout of their statements.
+	online      bool
+	lockTimeout time.Duration
 }
 
 var _ schemycro.Dialect = (*Dialect)(nil)
@@ -31,8 +37,28 @@ var _ schemycro.Dialect = (*Dialect)(nil)
 // Sealed implements schemycro.Dialect. It does nothing.
 func (d *Dialect) Sealed(seal.Token) {}
 
-// New returns the dialect for the tables of schema, such as "public".
-func New(schema string) *Dialect { return &Dialect{schema: schema} }
+// Option is an option of New.
+type Option func(*Dialect)
+
+// Online makes the dialect's plans online: they keep the tables they change readable and
+// writable while they run, as far as PostgreSQL allows, with statements that run after the
+// transaction commits (schemycro.Plan.AfterCommit). An online plan is not all or nothing: if a
+// statement after the commit fails, what ran before it stays, and inspecting and planning again
+// brings the database the rest of the way. Each statement of the plan fails, rather than waits,
+// when it cannot take a lock within lockTimeout; zero leaves lock_timeout as the connection has
+// it.
+func Online(lockTimeout time.Duration) Option {
+	return func(d *Dialect) { d.online, d.lockTimeout = true, lockTimeout }
+}
+
+// New returns the dialect for the tables of schema, such as "public", with opts.
+func New(schema string, opts ...Option) *Dialect {
+	d := &Dialect{schema: schema}
+	for _, o := range opts {
+		o(d)
+	}
+	return d
+}
 
 // querier runs queries; *sql.Tx satisfies it.
 type querier interface {
@@ -103,21 +129,55 @@ func (d *Dialect) Diff(current, desired *schemycro.Schema) []schemycro.Change {
 }
 
 // Apply implements schemycro.Dialect. It sets the search path to the dialect's schema and
-// public for the transaction.
+// public, and for an online dialect lock_timeout, for the transaction and for the statements
+// after it; the connection gets its own settings back.
 func (d *Dialect) Apply(ctx context.Context, conn *sql.Conn, p *schemycro.Plan) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, setSearchPath(d.schema)); err != nil {
-		return errors.Join(err, tx.Rollback())
-	}
-	for _, s := range p.Statements {
+	for _, s := range append(d.settings(), p.Statements...) {
 		if _, err := tx.ExecContext(ctx, s); err != nil {
 			return errors.Join(fmt.Errorf("%s: %w", s, err), tx.Rollback())
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(p.AfterCommit) == 0 {
+		return nil
+	}
+	var path, timeout string
+	err = conn.QueryRowContext(ctx, "SELECT current_setting('search_path'), current_setting('lock_timeout')").Scan(&path, &timeout)
+	if err != nil {
+		return err
+	}
+	// set_config with false sets the parameter for the session.
+	restore := func() error {
+		_, err := conn.ExecContext(context.WithoutCancel(ctx),
+			"SELECT set_config('search_path', $1, false), set_config('lock_timeout', $2, false)", path, timeout)
+		return err
+	}
+	var session []string
+	for _, s := range d.settings() {
+		session = append(session, strings.Replace(s, "SET LOCAL ", "SET ", 1))
+	}
+	for _, s := range append(session, p.AfterCommit...) {
+		if _, err := conn.ExecContext(ctx, s); err != nil {
+			return errors.Join(fmt.Errorf("%s: %w", s, err), restore())
+		}
+	}
+	return restore()
+}
+
+// settings returns the statements that set, for the transaction, the search path to the
+// dialect's schema and public, and for an online dialect lock_timeout.
+func (d *Dialect) settings() []string {
+	out := []string{setSearchPath(d.schema)}
+	if d.online && d.lockTimeout > 0 {
+		out = append(out, "SET LOCAL lock_timeout = "+strconv.FormatInt(max(d.lockTimeout.Milliseconds(), 1), 10))
+	}
+	return out
 }
 
 func inspect(ctx context.Context, q querier, name string) (*schemycro.Schema, error) {
