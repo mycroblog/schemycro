@@ -41,7 +41,7 @@ func (p *planner) lateFunctions() {
 			more = false
 			for _, f := range functions {
 				sig := f.Signature()
-				if fns[sig] && !set[sig] && (p.calls(f.Functions, set) ||
+				if fns[sig] && !set[sig] && (p.calls(f.DependsOn, set) ||
 					slices.ContainsFunc(f.Uses, func(u schemycro.Use) bool { return views[u.Relation] })) {
 					set[sig], more = true, true
 				}
@@ -63,9 +63,9 @@ func (a object) needs(b object) bool {
 	var uses []schemycro.Use
 	var calls []string
 	if a.v != nil {
-		uses, calls = a.v.Uses, a.v.Functions
+		uses, calls = a.v.Uses, a.v.DependsOn
 	} else {
-		uses, calls = a.f.Uses, a.f.Functions
+		uses, calls = a.f.Uses, a.f.DependsOn
 	}
 	if b.v != nil {
 		return slices.ContainsFunc(uses, func(u schemycro.Use) bool { return u.Relation == b.v.Name })
@@ -111,7 +111,7 @@ func ordered(s *schemycro.Schema, views, fns map[string]bool) []object {
 // those that create or replace them, with the functions of p.lateFns, which run after all others,
 // each after what it needs. A materialized view is created with its rows and its indexes. A view
 // that was dropped and is created again as the same kind of view gets back its owner, privileges
-// and comment (View.Restore), and so does a function.
+// and comment (its owner), and so does a function.
 func (p *planner) views() (drop, create []string) {
 	gone := ordered(p.cur, p.goneViews, p.earlyFns)
 	for i := len(gone) - 1; i >= 0; i-- {
@@ -145,14 +145,14 @@ func (p *planner) createObject(v *schemycro.View, f *schemycro.Function) []strin
 		for _, i := range m.Indexes {
 			out = append(out, i.Def)
 		}
-		if cm := p.cur.MaterializedView(v.Name); cm != nil {
-			out = append(out, cm.Restore...)
+		if cm := p.cur.MaterializedView(v.Name); cm != nil && cm.Owner != "" {
+			out = append(out, "ALTER MATERIALIZED VIEW "+quoteIdent(v.Name)+" OWNER TO "+cm.Owner)
 		}
 		return out
 	}
 	out := []string{createView("CREATE VIEW ", v)}
-	if cv := p.cur.View(v.Name); cv != nil {
-		out = append(out, cv.Restore...)
+	if cv := p.cur.View(v.Name); cv != nil && cv.Owner != "" {
+		out = append(out, "ALTER VIEW "+quoteIdent(v.Name)+" OWNER TO "+cv.Owner)
 	}
 	return out
 }

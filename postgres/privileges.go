@@ -94,7 +94,7 @@ func privilege(entry string) (grantee, privilege string, option bool) {
 // cur to those of des, given the statements before them: those that revoke what it should no
 // longer have, then those that grant what it should have. The privileges of an object that
 // comes, or that stmts drop and create again, start from its defaults, and it is owned by the
-// role that runs the plan unless Restore gives it back its owner.
+// role that runs the plan unless the plan gives it back its owner (a view or a function).
 func privileges(cur, des *schemycro.Schema, drops map[string]string, stmts []string) []string {
 	current := map[string]commentable{}
 	for _, c := range commentables(cur, drops) {

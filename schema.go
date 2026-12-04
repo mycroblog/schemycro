@@ -5,7 +5,9 @@ package schemycro
 // Schema is the inspected state of the tables, views and functions of one PostgreSQL schema or
 // one SQLite database, in the canonical form its dialect reads from the catalog. The text of its
 // definitions (each Def) is the database's own, which may change with its version or the
-// library's; it is for comparing and showing, not for parsing.
+// library's; it is for comparing and showing, not for parsing. Every other exported field of the
+// model is part of what a version promises: names, signatures (see Function.Signature), and
+// the dependencies the database records, which Uses and DependsOn hold.
 type Schema struct {
 	// Name is the PostgreSQL schema the objects belong to. It is empty on SQLite.
 	Name   string
@@ -18,38 +20,38 @@ type Schema struct {
 	// Collations are the collations PostgreSQL's schema creates. They are empty on SQLite.
 	Collations []*Collation
 	// Operators, OperatorClasses and OperatorFamilies are those PostgreSQL's schema creates. They
-	// are empty on SQLite. The Functions lists of what uses one hold its Signature.
+	// are empty on SQLite. The DependsOn lists of what uses one hold its Signature.
 	Operators        []*Operator
 	OperatorClasses  []*OperatorClass
 	OperatorFamilies []*OperatorFamily
 	// TextSearchDictionaries and TextSearchConfigurations are those PostgreSQL's schema
-	// creates. They are empty on SQLite. The Functions lists of what uses one hold its
+	// creates. They are empty on SQLite. The DependsOn lists of what uses one hold its
 	// Signature.
 	TextSearchDictionaries   []*TextSearchDictionary
 	TextSearchConfigurations []*TextSearchConfiguration
 	// Domains are the domains PostgreSQL's schema creates. They are empty on SQLite. The
-	// Functions lists of what uses one, columns of the domain included, hold its Signature.
+	// DependsOn lists of what uses one, columns of the domain included, hold its Signature.
 	Domains []*Domain
 	// Types are the composite types PostgreSQL's schema creates. They are empty on SQLite. The
-	// Functions lists of what uses one, columns of the type included, hold its Signature.
+	// DependsOn lists of what uses one, columns of the type included, hold its Signature.
 	Types []*CompositeType
 	// Ranges are the range types PostgreSQL's schema creates. They are empty on SQLite. The
-	// Functions lists of what uses one, columns of the range type or of its multirange type
+	// DependsOn lists of what uses one, columns of the range type or of its multirange type
 	// included, hold its Signature.
 	Ranges []*RangeType
 	// Enums are the enum types PostgreSQL's schema creates. They are empty on SQLite. The
-	// Functions lists of what uses one, columns of the type or of an array of it included, hold
+	// DependsOn lists of what uses one, columns of the type or of an array of it included, hold
 	// its Signature.
 	Enums []*EnumType
 	// BaseTypes are the base types and shell types PostgreSQL's schema creates. They are empty
-	// on SQLite. The Functions lists of what uses one, columns of the type or of an array of it
+	// on SQLite. The DependsOn lists of what uses one, columns of the type or of an array of it
 	// included, hold its Signature.
 	BaseTypes []*BaseType
 	// Conversions are the encoding conversions PostgreSQL's schema creates. They are empty on
 	// SQLite.
 	Conversions []*Conversion
 	// Sequences are the sequences PostgreSQL's schema creates, those of serial columns included.
-	// They are empty on SQLite. The Functions lists of
+	// They are empty on SQLite. The DependsOn lists of
 	// what uses one, defaults that call nextval on it included, hold its Signature.
 	Sequences []*Sequence
 }
@@ -121,9 +123,9 @@ type BaseType struct {
 	Support []*Function
 	// Def is the CREATE TYPE statement that creates it.
 	Def string
-	// Functions lists the signatures of the schema's functions and types it uses, such as its
+	// DependsOn lists the signatures of the schema's functions and types it uses, such as its
 	// typmod functions or its element type. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
@@ -160,9 +162,9 @@ type RangeType struct {
 	Canonical *Function
 	// Def is the CREATE TYPE statement that creates it.
 	Def string
-	// Functions lists the signatures of the schema's functions, operator classes, types and
+	// DependsOn lists the signatures of the schema's functions, operator classes, types and
 	// domains it uses. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
@@ -187,9 +189,9 @@ type CompositeType struct {
 	Attributes []*Column
 	// Def is the CREATE TYPE statement that creates it.
 	Def string
-	// Functions lists the signatures of the schema's types and domains its attributes are of.
+	// DependsOn lists the signatures of the schema's types and domains its attributes are of.
 	// Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
@@ -219,9 +221,9 @@ type Domain struct {
 	Checks []*Constraint
 	// Def is the CREATE DOMAIN statement that creates it, with its default, NOT NULL and checks.
 	Def string
-	// Functions lists the signatures of the schema's functions its default and checks call, and
+	// DependsOn lists the signatures of the schema's functions its default and checks call, and
 	// of the domain it is based on. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
@@ -259,8 +261,8 @@ type Conversion struct {
 	Name string
 	// Def is the CREATE CONVERSION statement that creates it.
 	Def string
-	// Functions lists the signature of its function when the schema has it. Diff ignores it.
-	Functions []string
+	// DependsOn lists the signature of its function when the schema has it. Diff ignores it.
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -278,8 +280,8 @@ type TextSearchConfiguration struct {
 	// per token type in the parser's order.
 	Def      string
 	Mappings []string
-	// Functions lists the signatures of the schema's dictionaries it maps to. Diff ignores it.
-	Functions []string
+	// DependsOn lists the signatures of the schema's dictionaries it maps to. Diff ignores it.
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -297,8 +299,8 @@ type Operator struct {
 	Left, Right string
 	// Def is the CREATE OPERATOR statement that creates it, written from the catalog.
 	Def string
-	// Functions lists the signatures of the schema's functions it calls. Diff ignores it.
-	Functions []string
+	// DependsOn lists the signatures of the schema's functions it calls. Diff ignores it.
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -314,9 +316,9 @@ type OperatorClass struct {
 	// Def is the CREATE OPERATOR CLASS statement that creates it, with its family and its
 	// operators and support functions, written from the catalog.
 	Def string
-	// Functions lists the signatures of the schema's operator family, operators and functions
+	// DependsOn lists the signatures of the schema's operator family, operators and functions
 	// it uses. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -494,9 +496,9 @@ type Column struct {
 	// column reads, from pg_depend. PostgreSQL refuses to change their type while the generated
 	// column exists. Diff ignores it, as the expression determines it.
 	Uses []string
-	// Functions lists, on PostgreSQL, the signatures (see Function.Signature) of the schema's
+	// DependsOn lists, on PostgreSQL, the signatures (see Function.Signature) of the schema's
 	// functions that the column's default or generation expression calls. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Storage, Compression and Statistics are, on PostgreSQL, the column's storage ("plain",
 	// "external", "extended", "main"), compression method and statistics target when they are
 	// not the default, and Parameters its options (SET (...)) as name=value, sorted.
@@ -543,9 +545,9 @@ type Constraint struct {
 	Def string
 	// References is the table a foreign key references, or empty.
 	References string
-	// Functions lists, on PostgreSQL, the signatures of the schema's functions that a check
+	// DependsOn lists, on PostgreSQL, the signatures of the schema's functions that a check
 	// calls. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -569,9 +571,9 @@ type Index struct {
 	// SQL is SQLite's CREATE INDEX statement as stored in sqlite_schema, used to create the
 	// index. It is empty on PostgreSQL.
 	SQL string
-	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the index
+	// DependsOn lists, on PostgreSQL, the signatures of the schema's functions that the index
 	// calls. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -595,12 +597,9 @@ type View struct {
 	// Uses lists what the view reads: tables and views, and on PostgreSQL their columns. The
 	// planners order the plan by it. Diff ignores it, as the query determines it.
 	Uses []Use
-	// Functions lists, on PostgreSQL, the signatures of the schema's functions that the view
+	// DependsOn lists, on PostgreSQL, the signatures of the schema's functions that the view
 	// calls. Diff ignores it.
-	Functions []string
-	// Restore lists, on PostgreSQL, the statement that gives the view back its owner after a plan
-	// drops and creates it again. Diff ignores it.
-	Restore []string
+	DependsOn []string
 	// SQL is SQLite's CREATE VIEW statement as stored in sqlite_schema, used to create the view.
 	// It is empty on PostgreSQL.
 	SQL string
@@ -625,10 +624,10 @@ type Statistics struct {
 	Def string
 	// Target is the statistics target when it is not the default, or empty.
 	Target string
-	// Uses lists the columns of its table it uses, and Functions the signatures of the schema's
+	// Uses lists the columns of its table it uses, and DependsOn the signatures of the schema's
 	// functions its expressions call. Diff ignores them, as Def determines them.
 	Uses      []string
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -639,10 +638,10 @@ type Rule struct {
 	// Def is pg_get_ruledef with the schema qualification of its table or view removed.
 	Def string
 	// Uses lists the tables and views of the schema, and their columns, that the rule reads,
-	// its own table or view included, and Functions the signatures of the schema's functions it
+	// its own table or view included, and DependsOn the signatures of the schema's functions it
 	// calls. Diff ignores them, as Def determines them.
 	Uses      []Use
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -672,10 +671,10 @@ type Policy struct {
 	Using      string
 	Check      string
 	// Uses lists the tables and views of the schema, and their columns, that its expressions
-	// read, and Functions the signatures of the schema's functions they call. Diff ignores
+	// read, and DependsOn the signatures of the schema's functions they call. Diff ignores
 	// them, as Def determines them.
 	Uses      []Use
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
@@ -711,15 +710,15 @@ type Trigger struct {
 	// included; on PostgreSQL, the columns of its table that its UPDATE OF and WHEN clauses
 	// name. The planners order the plan by it. Diff ignores it, as the definition determines it.
 	Uses []Use
-	// Functions lists, on PostgreSQL, the signature of the schema's function the trigger
+	// DependsOn lists, on PostgreSQL, the signature of the schema's function the trigger
 	// executes, if it is one of the schema's. Diff ignores it.
-	Functions []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 }
 
 // MaterializedView is a PostgreSQL materialized view: a view whose rows are stored, with the
-// indexes on them. Its View holds its query, options, columns, what it uses and Restore; it has
+// indexes on them. Its View holds its query, options, columns, what it uses and its owner; it has
 // no triggers.
 type MaterializedView struct {
 	View
@@ -744,26 +743,25 @@ type Function struct {
 	// Args are the types of the arguments that identify the function, as PostgreSQL writes them,
 	// joined by ", ".
 	Args string
-	// Procedure reports whether it is a procedure rather than a function.
-	Procedure bool
+	// Kind is what it is: "function", "procedure", "window" (a window function), "aggregate",
+	// "ordered-set aggregate" or "hypothetical-set aggregate". CREATE OR REPLACE cannot change
+	// it.
+	Kind string
 	// Def is the statement that creates the function, as PostgreSQL reads it back; for an
 	// aggregate, the CREATE OR REPLACE AGGREGATE statement built from its definition.
 	Def string
-	// Returns is the function's result type, followed for an aggregate by "aggregate" and its
-	// kind and for a window function by "window", and Params its parameters with their names, modes and defaults, as PostgreSQL writes
-	// them. They tell whether CREATE OR REPLACE can change the function. Diff ignores them, as Def holds them.
+	// Returns is the function's result type, and Params its parameters with their names, modes
+	// and defaults, as PostgreSQL writes them. CREATE OR REPLACE cannot change them. Diff ignores
+	// them, as Def holds them.
 	Returns string
 	Params  string
 	// Uses lists the tables and views of the schema the function depends on, and their columns,
 	// such as those a body in standard SQL reads. The planner orders the plan by it. Diff ignores
 	// it, as the definition determines it.
 	Uses []Use
-	// Functions lists the signatures of the schema's other functions that a body in standard SQL
+	// DependsOn lists the signatures of the schema's other functions that a body in standard SQL
 	// calls. Diff ignores it.
-	Functions []string
-	// Restore lists the statement that gives the function back its owner after a plan drops and
-	// creates it again. Diff ignores it.
-	Restore []string
+	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
 	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as

@@ -672,11 +672,11 @@ CREATE RULE r AS ON INSERT TO v DO INSTEAD INSERT INTO log VALUES (f(NEW.id), 0)
 		t.Fatalf("Inspect: %v", err)
 	}
 	v := s.View("v")
-	if want := []schemycro.Use{{Relation: "t", Column: "id"}}; !slices.Equal(v.Uses, want) || len(v.Functions) != 0 {
-		t.Errorf("view v uses %v and calls %v, want %v and nothing", v.Uses, v.Functions, want)
+	if want := []schemycro.Use{{Relation: "t", Column: "id"}}; !slices.Equal(v.Uses, want) || len(v.DependsOn) != 0 {
+		t.Errorf("view v uses %v and calls %v, want %v and nothing", v.Uses, v.DependsOn, want)
 	}
 	if len(v.Rules) != 1 || !slices.Contains(v.Rules[0].Uses, schemycro.Use{Relation: "log", Column: "id"}) ||
-		!slices.Equal(v.Rules[0].Functions, []string{"f(integer)"}) {
+		!slices.Equal(v.Rules[0].DependsOn, []string{"f(integer)"}) {
 		t.Fatalf("the rules of v are %d, want r using log.id and calling f(integer)", len(v.Rules))
 	}
 }

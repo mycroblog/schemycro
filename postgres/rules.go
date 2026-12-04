@@ -83,7 +83,7 @@ func (p *planner) decideRules(reads func([]schemycro.Use) bool) {
 	p.goneRules = map[string]bool{}
 	visit := func(on string, rules []*schemycro.Rule) {
 		for _, r := range rules {
-			if findRule(rulesOf(p.des, on), r.Name) == nil || reads(r.Uses) || p.calls(r.Functions, p.goneFns) {
+			if findRule(rulesOf(p.des, on), r.Name) == nil || reads(r.Uses) || p.calls(r.DependsOn, p.goneFns) {
 				p.goneRules[triggerKey(on, r.Name)] = true
 			}
 		}

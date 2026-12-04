@@ -361,9 +361,8 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 }
 
 // inspectViews reads the views and the materialized views of the schema s.Name into s: their
-// query, options and columns, what they read in the schema, and what Restore needs.
+// query, options and columns, and what they read in the schema.
 func inspectViews(ctx context.Context, q querier, s *schemycro.Schema) error {
-	kinds := map[string]string{} // the word of statements by name: VIEW or MATERIALIZED VIEW
 	err := scan(ctx, q, `
 SELECT c.relname, c.relkind::text, pg_get_viewdef(c.oid),
        COALESCE((SELECT string_agg(o, ', ' ORDER BY o COLLATE "C") FROM unnest(c.reloptions) o), '')
@@ -376,10 +375,8 @@ WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.rel
 		}
 		v.Def = strings.TrimSuffix(strings.TrimSpace(v.Def), ";")
 		if kind == "m" {
-			kinds[v.Name] = "MATERIALIZED VIEW"
 			s.MaterializedViews = append(s.MaterializedViews, &schemycro.MaterializedView{View: *v})
 		} else {
-			kinds[v.Name] = "VIEW"
 			s.Views = append(s.Views, v)
 		}
 		return nil
@@ -447,23 +444,7 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		v.Uses = append(v.Uses, u)
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	// The owner, quoted by PostgreSQL.
-	return scan(ctx, q, `
-SELECT c.relname, quote_ident(pg_get_userbyid(c.relowner))
-FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.relname`, s.Name, func(rows *sql.Rows) error {
-		var name, owner string
-		if err := rows.Scan(&name, &owner); err != nil {
-			return err
-		}
-		v := view(name)
-		v.Restore = append(v.Restore, "ALTER "+kinds[name]+" "+quoteIdent(name)+" OWNER TO "+owner)
-		return nil
-	})
+	return err
 }
 
 // own returns the SQL condition that the relation of pg_class aliased alias is not a member of

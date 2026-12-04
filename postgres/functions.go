@@ -12,7 +12,7 @@ import (
 )
 
 // inspectFunctions reads the functions and procedures of the schema s.Name into s, with what
-// they read and call, what calls them, and what Restore needs. The members of an extension, and
+// they read and call, and what calls them. The members of an extension, and
 // the functions PostgreSQL creates with a type (the constructors of a range type), and the
 // canonical functions of range types and the support functions of base types, which RangeType
 // and BaseType hold, are left out. An aggregate is read as a function (see inspectAggregates),
@@ -33,11 +33,8 @@ ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		if err := rows.Scan(&f.Name, &f.Args, &kind, &qualifier, &f.Def, &f.Returns, &f.Params); err != nil {
 			return err
 		}
-		if kind == "w" {
-			// CREATE OR REPLACE cannot make a window function an ordinary one, or the reverse.
-			f.Returns += " window"
-		}
-		f.Procedure = kind == "p"
+		// An aggregate's kind is refined by inspectAggregates.
+		f.Kind = map[string]string{"f": "function", "p": "procedure", "w": "window", "a": "aggregate"}[kind]
 		// pg_get_functiondef qualifies the name whatever the search path.
 		f.Def = strings.Replace(strings.TrimSpace(f.Def), " "+qualifier+".", " ", 1)
 		s.Functions = append(s.Functions, f)
@@ -201,56 +198,56 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		switch kind {
 		case "column":
 			if t := s.Table(owner); t != nil {
-				if c := t.Column(object); c != nil && !slices.Contains(c.Functions, signature) {
-					c.Functions = append(c.Functions, signature)
+				if c := t.Column(object); c != nil && !slices.Contains(c.DependsOn, signature) {
+					c.DependsOn = append(c.DependsOn, signature)
 				}
 			}
 		case "constraint":
 			if t := s.Table(owner); t != nil {
 				for _, k := range t.Constraints {
-					if k.Name == object && !slices.Contains(k.Functions, signature) {
-						k.Functions = append(k.Functions, signature)
+					if k.Name == object && !slices.Contains(k.DependsOn, signature) {
+						k.DependsOn = append(k.DependsOn, signature)
 					}
 				}
 			}
 		case "rule":
 			if r := findRule(rulesOf(s, owner), object); r != nil {
-				r.Functions = append(r.Functions, signature)
+				r.DependsOn = append(r.DependsOn, signature)
 			}
 		case "type":
 			for _, t := range s.Types {
-				if t.Name == owner && !slices.Contains(t.Functions, signature) {
-					t.Functions = append(t.Functions, signature)
+				if t.Name == owner && !slices.Contains(t.DependsOn, signature) {
+					t.DependsOn = append(t.DependsOn, signature)
 				}
 			}
 		case "range":
 			for _, r := range s.Ranges {
-				if r.Name == owner && !slices.Contains(r.Functions, signature) {
-					r.Functions = append(r.Functions, signature)
+				if r.Name == owner && !slices.Contains(r.DependsOn, signature) {
+					r.DependsOn = append(r.DependsOn, signature)
 				}
 			}
 		case "base type":
 			for _, b := range s.BaseTypes {
-				if b.Name == owner && !slices.Contains(b.Functions, signature) {
-					b.Functions = append(b.Functions, signature)
+				if b.Name == owner && !slices.Contains(b.DependsOn, signature) {
+					b.DependsOn = append(b.DependsOn, signature)
 				}
 			}
 		case "domain":
 			for _, dm := range s.Domains {
-				if dm.Name == owner && !slices.Contains(dm.Functions, signature) {
-					dm.Functions = append(dm.Functions, signature)
+				if dm.Name == owner && !slices.Contains(dm.DependsOn, signature) {
+					dm.DependsOn = append(dm.DependsOn, signature)
 				}
 			}
 		case "policy":
 			if t := s.Table(owner); t != nil {
 				if pol := findPolicy(t.Policies, object); pol != nil {
-					pol.Functions = append(pol.Functions, signature)
+					pol.DependsOn = append(pol.DependsOn, signature)
 				}
 			}
 		case "statistics":
 			if t := s.Table(owner); t != nil {
 				if st := findStatistics(t.Statistics, object); st != nil {
-					st.Functions = append(st.Functions, signature)
+					st.DependsOn = append(st.DependsOn, signature)
 				}
 			}
 		case "index":
@@ -260,40 +257,21 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 			} else if m := s.MaterializedView(owner); m != nil {
 				i = m.Index(object)
 			}
-			if i != nil && !slices.Contains(i.Functions, signature) {
-				i.Functions = append(i.Functions, signature)
+			if i != nil && !slices.Contains(i.DependsOn, signature) {
+				i.DependsOn = append(i.DependsOn, signature)
 			}
 		case "view":
 			if v := s.View(owner); v != nil {
-				v.Functions = append(v.Functions, signature)
+				v.DependsOn = append(v.DependsOn, signature)
 			} else if m := s.MaterializedView(owner); m != nil {
-				m.Functions = append(m.Functions, signature)
+				m.DependsOn = append(m.DependsOn, signature)
 			}
 		case "function":
 			if f := s.Function(owner); f != nil && owner != signature {
-				f.Functions = append(f.Functions, signature)
+				f.DependsOn = append(f.DependsOn, signature)
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	// The owner, quoted by PostgreSQL.
-	return scan(ctx, q, `
-SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')',
-       quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')',
-       quote_ident(pg_get_userbyid(p.proowner))
-FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = $1 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
-		var signature, routine, owner string
-		if err := rows.Scan(&signature, &routine, &owner); err != nil {
-			return err
-		}
-		if f := s.Function(signature); f != nil {
-			f.Restore = append(f.Restore, "ALTER ROUTINE "+routine+" OWNER TO "+owner)
-		}
-		return nil
-	})
+	return err
 }

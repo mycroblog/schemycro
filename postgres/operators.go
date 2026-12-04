@@ -56,7 +56,7 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 		if merges {
 			def += ", MERGES"
 		}
-		o.Def, o.Functions = def+")", lines(fns)
+		o.Def, o.DependsOn = def+")", lines(fns)
 		s.Operators = append(s.Operators, o)
 		return nil
 	})
@@ -128,12 +128,12 @@ ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		if storage != "" {
 			def += ", STORAGE " + storage
 		}
-		c.Def, c.Functions = def, lines(uses)
+		c.Def, c.DependsOn = def, lines(uses)
 		if ownFamily {
 			f := &schemycro.OperatorFamily{Name: family, Method: c.Method}
-			c.Functions = append(c.Functions, f.Signature())
+			c.DependsOn = append(c.DependsOn, f.Signature())
 		}
-		slices.Sort(c.Functions)
+		slices.Sort(c.DependsOn)
 		s.OperatorClasses = append(s.OperatorClasses, c)
 		return nil
 	})
@@ -173,7 +173,7 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	// def is what the plan compares, fixed what CREATE OR REPLACE cannot change.
 	add := func(sig, def, fixed string, create []string, drop string, fns []string) {
 		name, args, _ := strings.Cut(strings.TrimSuffix(sig, ")"), "(")
-		out.Functions = append(out.Functions, &schemycro.Function{Name: name, Args: args, Def: def, Returns: fixed, Functions: fns})
+		out.Functions = append(out.Functions, &schemycro.Function{Name: name, Args: args, Def: def, Returns: fixed, DependsOn: fns})
 		in.create[sig] = create
 		// The statement that drops an object is that of the first schema, which has it.
 		if _, ok := in.drop[sig]; !ok {
@@ -182,7 +182,7 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	}
 	for _, t := range s.Types {
 		// Its attributes change in place (see alterTypes).
-		add(t.Signature(), "type", "type", []string{t.Def}, "DROP TYPE "+quoteIdent(t.Name), t.Functions)
+		add(t.Signature(), "type", "type", []string{t.Def}, "DROP TYPE "+quoteIdent(t.Name), t.DependsOn)
 	}
 	for _, q := range s.Sequences {
 		// Its options change in place (see alterSequences), and its owner apart (see owners).
@@ -192,10 +192,10 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 		if f := r.Canonical; f != nil {
 			// The canonical function needs the type as a shell, and the type the function.
 			def := f.Def + ";\n" + r.Def
-			add(r.Signature(), def, def, []string{"CREATE TYPE " + quoteIdent(r.Name), f.Def, r.Def}, dropType(r.Name), r.Functions)
+			add(r.Signature(), def, def, []string{"CREATE TYPE " + quoteIdent(r.Name), f.Def, r.Def}, dropType(r.Name), r.DependsOn)
 			continue
 		}
-		add(r.Signature(), r.Def, r.Def, []string{r.Def}, "DROP TYPE "+quoteIdent(r.Name), r.Functions)
+		add(r.Signature(), r.Def, r.Def, []string{r.Def}, "DROP TYPE "+quoteIdent(r.Name), r.DependsOn)
 	}
 	for _, e := range s.Enums {
 		// One that gains labels in place stands for its current definition: the plan adds them
@@ -205,7 +205,7 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	}
 	for _, b := range s.BaseTypes {
 		if len(b.Properties) == 0 {
-			add(b.Signature(), b.Def, b.Def, []string{b.Def}, "DROP TYPE "+quoteIdent(b.Name), b.Functions)
+			add(b.Signature(), b.Def, b.Def, []string{b.Def}, "DROP TYPE "+quoteIdent(b.Name), b.DependsOn)
 			continue
 		}
 		// Its support functions need the type as a shell, and the type its support functions.
@@ -215,32 +215,32 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 			create = append(create, f.Def)
 		}
 		create = append(create, b.Def)
-		add(b.Signature(), strings.Join(create[1:], ";\n"), fixedDef(b), create, dropType(b.Name), b.Functions)
+		add(b.Signature(), strings.Join(create[1:], ";\n"), fixedDef(b), create, dropType(b.Name), b.DependsOn)
 	}
 	for _, d := range s.Domains {
 		// What ALTER DOMAIN changes is left out of what the plan compares (see alterDomains).
 		fixed := domainDef(d, false)
-		add(d.Signature(), fixed, fixed, []string{d.Def}, "DROP DOMAIN "+quoteIdent(d.Name), d.Functions)
+		add(d.Signature(), fixed, fixed, []string{d.Def}, "DROP DOMAIN "+quoteIdent(d.Name), d.DependsOn)
 	}
 	for _, f := range s.OperatorFamilies {
 		add(f.Signature(), f.Def, f.Def, []string{f.Def}, "DROP OPERATOR FAMILY "+quoteIdent(f.Name)+" USING "+f.Method, nil)
 	}
 	for _, o := range s.Operators {
-		add(o.Signature(), o.Def, o.Def, []string{o.Def}, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.Functions)
+		add(o.Signature(), o.Def, o.Def, []string{o.Def}, "DROP OPERATOR "+o.Name+"("+o.Left+", "+o.Right+")", o.DependsOn)
 	}
 	for _, c := range s.OperatorClasses {
-		add(c.Signature(), c.Def, c.Def, []string{c.Def}, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.Functions)
+		add(c.Signature(), c.Def, c.Def, []string{c.Def}, "DROP OPERATOR CLASS "+quoteIdent(c.Name)+" USING "+c.Method, c.DependsOn)
 	}
 	for _, d := range s.TextSearchDictionaries {
 		add(d.Signature(), d.Def, "template "+d.Template, []string{d.Def}, "DROP TEXT SEARCH DICTIONARY "+quoteIdent(d.Name), nil)
 	}
 	for _, c := range s.Conversions {
-		add(c.Signature(), c.Def, c.Def, []string{c.Def}, "DROP CONVERSION "+quoteIdent(c.Name), c.Functions)
+		add(c.Signature(), c.Def, c.Def, []string{c.Def}, "DROP CONVERSION "+quoteIdent(c.Name), c.DependsOn)
 	}
 	for _, c := range s.TextSearchConfigurations {
 		create := append([]string{c.Def}, c.Mappings...)
 		add(c.Signature(), strings.Join(create, ";\n"), "parser "+c.Parser, create,
-			"DROP TEXT SEARCH CONFIGURATION "+quoteIdent(c.Name), c.Functions)
+			"DROP TEXT SEARCH CONFIGURATION "+quoteIdent(c.Name), c.DependsOn)
 	}
 	return &out
 }

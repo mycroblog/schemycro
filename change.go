@@ -381,7 +381,7 @@ func Diff(current, desired *Schema) []Change {
 		switch cf := current.Function(df.Signature()); {
 		case cf == nil:
 			out = append(out, Change{Kind: AddFunction, Table: df.Signature(), To: df.Def})
-		case cf.Def != df.Def || cf.Procedure != df.Procedure:
+		case cf.Def != df.Def || cf.Kind != df.Kind:
 			out = append(out, Change{Kind: ChangeFunction, Table: df.Signature(), From: cf.Def, To: df.Def})
 		}
 	}

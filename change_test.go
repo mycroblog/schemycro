@@ -279,14 +279,14 @@ func TestDiffFunctions(t *testing.T) {
 		{Name: "f", Args: "integer", Def: def("f(integer)", "RETURN 1")},
 		{Name: "f", Args: "text", Def: def("f(text)", "RETURN 1")},
 		{Name: "gone", Def: def("gone()", "RETURN 1")},
-		{Name: "p", Args: "integer", Procedure: true, Def: "CREATE OR REPLACE PROCEDURE p(integer) BEGIN ATOMIC END",
+		{Name: "p", Args: "integer", Kind: "procedure", Def: "CREATE OR REPLACE PROCEDURE p(integer) BEGIN ATOMIC END",
 			Uses: []schemycro.Use{{Relation: "t"}}},
 	}}
 	desired := &schemycro.Schema{Functions: []*schemycro.Function{
 		{Name: "f", Args: "integer", Def: def("f(integer)", "RETURN 2")},
 		{Name: "f", Args: "text", Def: def("f(text)", "RETURN 1")},
 		{Name: "f", Args: "bigint", Def: def("f(bigint)", "RETURN 1")},
-		{Name: "p", Args: "integer", Procedure: true, Def: "CREATE OR REPLACE PROCEDURE p(integer) BEGIN ATOMIC END"},
+		{Name: "p", Args: "integer", Kind: "procedure", Def: "CREATE OR REPLACE PROCEDURE p(integer) BEGIN ATOMIC END"},
 	}}
 	got := schemycro.Diff(current, desired)
 	want := []schemycro.Change{

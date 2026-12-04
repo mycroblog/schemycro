@@ -26,7 +26,7 @@ type commentable struct {
 
 // granted is what an object that can have privileges needs to change them: the object as GRANT
 // takes it, and its column for a column; its privileges, its default ones and its owner; and
-// whether it keeps its owner when the plan creates it again, as Restore gives it back.
+// whether it keeps its owner when the plan creates it again, as views and functions do.
 type granted struct {
 	grant, column        string
 	privileges, defaults *[]string
