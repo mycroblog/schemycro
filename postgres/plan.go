@@ -30,8 +30,8 @@ import (
 //     alterDomains), and the composite types drop and add attributes (see alterTypes); what
 //     calls a function that the plan drops is removed: defaults, generated
 //     columns and checks, and the columns of a domain the plan drops are cast to its base type,
-//     and those of a range type or an enum type it drops or of a composite type it drops or
-//     changes the type of an attribute of, to text (see cast), one ALTER TABLE per table;
+//     and those of a range type, an enum type or a base type it drops or of a composite type it
+//     drops or changes the type of an attribute of, to text (see cast), one ALTER TABLE per table;
 //  4. the tables and the other functions that go, or that the plan drops to create again, are
 //     dropped, dependents first;
 //  5. each table that stays and calls no function that the plan creates or changes gets one
@@ -79,6 +79,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		standIns: in, inPlace: alterTextSearch(cur, des), pseudo: map[string]*schemycro.Function{},
 	}
 	maps.Copy(p.inPlace, alterSequences(cur, des))
+	maps.Copy(p.inPlace, alterBaseTypes(cur, des))
 	for _, f := range slices.Concat(pd.Functions, pc.Functions) {
 		if _, ok := in.drop[f.Signature()]; ok {
 			p.pseudo[f.Signature()] = f
@@ -460,9 +461,9 @@ func (p *planner) castsType(c *schemycro.Column) bool {
 }
 
 // cast returns the type that c, a column of cur, holds while the plan drops a range type, an enum
-// type or a composite type it holds, itself or through other types and domains, or changes the type of an
-// attribute of such a composite type (text); or else drops its domain (the domain's base type);
-// and true; or false.
+// type, a base type or a composite type it holds, itself or through other types and domains, or
+// changes the type of an attribute of such a composite type (text); or else drops its domain (the
+// domain's base type); and true; or false.
 func (p *planner) cast(c *schemycro.Column) (string, bool) {
 	retyped := map[string]bool{}
 	for _, t := range p.cur.Types {
@@ -478,6 +479,11 @@ func (p *planner) cast(c *schemycro.Column) (string, bool) {
 	for _, e := range p.cur.Enums {
 		if p.goneFns[e.Signature()] {
 			retyped[e.Signature()] = true
+		}
+	}
+	for _, b := range p.cur.BaseTypes {
+		if p.goneFns[b.Signature()] {
+			retyped[b.Signature()] = true
 		}
 	}
 	if p.calls(c.Functions, retyped) {

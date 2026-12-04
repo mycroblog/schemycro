@@ -232,6 +232,15 @@ const (
 	// value holds a label that goes.
 	ChangeEnum ChangeKind = "change enum"
 
+	// AddBaseType adds a base type or a shell type.
+	AddBaseType ChangeKind = "add base type"
+	// DropBaseType drops a base type or a shell type.
+	DropBaseType ChangeKind = "drop base type"
+	// ChangeBaseType changes a base type or its support functions. The plan changes in place what
+	// ALTER TYPE can; otherwise it drops the type and creates it again, and casts the values of
+	// its columns to text and back, which can fail.
+	ChangeBaseType ChangeKind = "change base type"
+
 	// AddSequence adds a sequence.
 	AddSequence ChangeKind = "add sequence"
 	// DropSequence drops a sequence.
@@ -282,9 +291,9 @@ type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
-	// domain, of the composite type, of the range type, of the enum type, of the sequence, of
-	// the text search dictionary or configuration, or that of the operator, class or family (see
-	// diffOperators).
+	// domain, of the composite type, of the range type, of the enum type, of the base type, of
+	// the sequence, of the text search dictionary or configuration, or that of the operator, class or
+	// family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, trigger, or label
 	// of an enum type the change is about: a constraint's name, or the column of an unnamed
@@ -347,6 +356,7 @@ func Diff(current, desired *Schema) []Change {
 	out = append(out, diffTypes(current.Types, desired.Types)...)
 	out = append(out, diffRanges(current.Ranges, desired.Ranges)...)
 	out = append(out, diffEnums(current.Enums, desired.Enums)...)
+	out = append(out, diffBaseTypes(current.BaseTypes, desired.BaseTypes)...)
 	out = append(out, diffSequences(current.Sequences, desired.Sequences)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
@@ -815,6 +825,42 @@ func keptLabels(current, desired []string) []string {
 	for _, l := range desired {
 		if slices.Contains(current, l) {
 			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// diffBaseTypes lists the changes between the base types of the schemas. A change's Table is the
+// type's name. A base type changes when its definition or that of one of its support functions
+// does.
+func diffBaseTypes(current, desired []*BaseType) []Change {
+	find := func(bs []*BaseType, name string) *BaseType {
+		for _, b := range bs {
+			if b.Name == name {
+				return b
+			}
+		}
+		return nil
+	}
+	def := func(b *BaseType) string {
+		var defs []string
+		for _, f := range b.Support {
+			defs = append(defs, f.Def)
+		}
+		return strings.Join(append(defs, b.Def), ";\n")
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropBaseType, Table: c.Name, From: def(c)})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddBaseType, Table: d.Name, To: def(d)})
+		case def(c) != def(d):
+			out = append(out, Change{Kind: ChangeBaseType, Table: d.Name, From: def(c), To: def(d)})
 		}
 	}
 	return out

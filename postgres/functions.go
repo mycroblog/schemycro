@@ -14,7 +14,8 @@ import (
 // inspectFunctions reads the functions and procedures of the schema s.Name into s, with what
 // they read and call, what calls them, and what Restore needs. The members of an extension, and
 // the functions PostgreSQL creates with a type (the constructors of a range type), and the
-// canonical functions of range types, which RangeType holds, are left out;
+// canonical functions of range types and the support functions of base types, which RangeType
+// and BaseType hold, are left out;
 // a window function is refused. An aggregate is read as a function (see inspectAggregates).
 func inspectFunctions(ctx context.Context, q querier, s *schemycro.Schema) error {
 	err := scan(ctx, q, `
@@ -25,6 +26,7 @@ FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = $1 AND NOT EXISTS (
   SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i'))
   AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngcanonical = p.oid)
+  AND NOT EXISTS (SELECT 1 FROM pg_type t WHERE t.typnamespace = n.oid AND t.typtype = 'b' AND `+supportOf+`)
 ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		f := &schemycro.Function{}
 		var kind, qualifier string
@@ -114,6 +116,10 @@ WITH f AS (
   FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace JOIN pg_type x ON x.oid IN (t.oid, t.typarray)
   WHERE n.nspname = $1 AND t.typtype = 'e'
   UNION ALL
+  SELECT 'pg_type'::regclass, x.oid, 'base type ' || t.typname || '()'
+  FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace JOIN pg_type x ON x.oid IN (t.oid, t.typarray)
+  WHERE `+baseTypeWhere+`
+  UNION ALL
   SELECT 'pg_class'::regclass, c.oid, 'sequence ' || c.relname || '()'
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S'
   UNION ALL
@@ -139,6 +145,9 @@ FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid A
 UNION ALL
 SELECT 'range', t.typname, '', d.signature
 FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'r'
+UNION ALL
+SELECT 'base type', t.typname, '', d.signature
+FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'b'
 UNION ALL
 SELECT 'domain', t.typname, '', d.signature
 FROM d JOIN pg_type t ON d.classid = 'pg_type'::regclass AND t.oid = d.objid AND t.typtype = 'd'
@@ -217,6 +226,12 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 			for _, r := range s.Ranges {
 				if r.Name == owner && !slices.Contains(r.Functions, signature) {
 					r.Functions = append(r.Functions, signature)
+				}
+			}
+		case "base type":
+			for _, b := range s.BaseTypes {
+				if b.Name == owner && !slices.Contains(b.Functions, signature) {
+					b.Functions = append(b.Functions, signature)
 				}
 			}
 		case "domain":

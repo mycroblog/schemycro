@@ -42,9 +42,9 @@ WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1), x AS (
   SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')', p.proacl, p.proowner, 'f'
   FROM pg_proc p WHERE p.pronamespace IN (SELECT oid FROM ns)
   UNION ALL
-  SELECT CASE t.typtype WHEN 'd' THEN 'domain ' WHEN 'c' THEN 'type ' WHEN 'e' THEN 'enum ' ELSE 'range ' END || t.typname || '()',
+  SELECT CASE t.typtype WHEN 'd' THEN 'domain ' WHEN 'c' THEN 'type ' WHEN 'e' THEN 'enum ' WHEN 'r' THEN 'range ' ELSE 'base type ' END || t.typname || '()',
          t.typacl, t.typowner, 'T'
-  FROM pg_type t WHERE t.typnamespace IN (SELECT oid FROM ns) AND t.typtype IN ('d', 'c', 'r', 'e'))
+  FROM pg_type t WHERE t.typnamespace IN (SELECT oid FROM ns) AND t.typtype IN ('d', 'c', 'r', 'e', 'b', 'p'))
 SELECT x.key, quote_ident(pg_get_userbyid(x.owner)), x.acl IS NULL, `+entries("x.acl")+`,
        `+entries("acldefault(x.kind, x.owner)")+`
 FROM x ORDER BY 1`, s.Name, func(rows *sql.Rows) error {

@@ -158,7 +158,7 @@ type standIns struct {
 }
 
 // withStandIns returns a copy of s whose functions include, for the planner, one function for
-// each sequence, composite type, range type, enum type, domain, operator, operator class and family, and text search dictionary and configuration
+// each sequence, composite type, range type, enum type, base type, domain, operator, operator class and family, and text search dictionary and configuration
 // of s,
 // with its Signature and what it uses, so that the plan creates each after what it uses and
 // before what uses it, and drops it in the reverse order. Its Returns is what CREATE OR REPLACE
@@ -202,6 +202,20 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 		// apart (see alterEnums).
 		def := cmp.Or(in.kept[e.Signature()], e.Def)
 		add(e.Signature(), def, def, []string{e.Def}, "DROP TYPE "+quoteIdent(e.Name), nil)
+	}
+	for _, b := range s.BaseTypes {
+		if len(b.Properties) == 0 {
+			add(b.Signature(), b.Def, b.Def, []string{b.Def}, "DROP TYPE "+quoteIdent(b.Name), b.Functions)
+			continue
+		}
+		// Its support functions need the type as a shell, and the type its support functions.
+		// What ALTER TYPE can set is left out of what the plan compares (see alterBaseTypes).
+		create := []string{"CREATE TYPE " + quoteIdent(b.Name)}
+		for _, f := range b.Support {
+			create = append(create, f.Def)
+		}
+		create = append(create, b.Def)
+		add(b.Signature(), strings.Join(create[1:], ";\n"), fixedDef(b), create, dropType(b.Name), b.Functions)
 	}
 	for _, d := range s.Domains {
 		// What ALTER DOMAIN changes is left out of what the plan compares (see alterDomains).

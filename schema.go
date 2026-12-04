@@ -39,6 +39,10 @@ type Schema struct {
 	// Functions lists of what uses one, columns of the type or of an array of it included, hold
 	// its Signature.
 	Enums []*EnumType
+	// BaseTypes are the base types and shell types PostgreSQL's schema creates. They are empty
+	// on SQLite. The Functions lists of what uses one, columns of the type or of an array of it
+	// included, hold its Signature.
+	BaseTypes []*BaseType
 	// Sequences are the sequences PostgreSQL's schema creates, those of serial columns included.
 	// They are empty on SQLite. The Functions lists of
 	// what uses one, defaults that call nextval on it included, hold its Signature.
@@ -98,6 +102,39 @@ type EnumType struct {
 
 // Signature identifies the enum type, such as "enum mood()".
 func (e *EnumType) Signature() string { return "enum " + e.Name + "()" }
+
+// BaseType is a PostgreSQL base type (CREATE TYPE name (INPUT = ..., OUTPUT = ...)), or a shell
+// type (CREATE TYPE name) that nothing completes.
+type BaseType struct {
+	Name string
+	// Properties are the options of CREATE TYPE, in canonical form and order, such as
+	// "INPUT = t_in" or "PASSEDBYVALUE". A shell type has none.
+	Properties []string
+	// Support are its support functions that take or return it: its input and output
+	// functions, and its receive and send functions. The plan creates them between the shell
+	// type and the type, and drops them with the type; the schema's Functions leave them out.
+	Support []*Function
+	// Def is the CREATE TYPE statement that creates it.
+	Def string
+	// Functions lists the signatures of the schema's functions and types it uses, such as its
+	// typmod functions or its element type. Diff ignores it.
+	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
+	// Privileges are, on PostgreSQL, the privileges its owner grants on it, sorted, such as
+	// "PUBLIC SELECT" or "reader INSERT WITH GRANT OPTION", with grantees quoted where they need
+	// it and OWNER standing for its owner: its defaults when nothing grants or revokes any.
+	Privileges []string
+	// DefaultPrivileges are, on PostgreSQL, its privileges when nothing grants or revokes any,
+	// written the same way. Diff ignores it.
+	DefaultPrivileges []string
+	// Owner is, on PostgreSQL, the role that owns it, quoted where it needs it. Diff ignores it:
+	// owners are not compared.
+	Owner string
+}
+
+// Signature identifies the base type, such as "base type point2()".
+func (b *BaseType) Signature() string { return "base type " + b.Name + "()" }
 
 // RangeType is a PostgreSQL range type (CREATE TYPE ... AS RANGE).
 type RangeType struct {
