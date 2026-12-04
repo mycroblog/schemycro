@@ -184,6 +184,12 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 		add(q.Signature(), q.Def, "sequence", []string{q.Def}, "DROP SEQUENCE "+quoteIdent(q.Name), nil)
 	}
 	for _, r := range s.Ranges {
+		if f := r.Canonical; f != nil {
+			// The canonical function needs the type as a shell, and the type the function.
+			def := f.Def + ";\n" + r.Def
+			add(r.Signature(), def, def, []string{"CREATE TYPE " + quoteIdent(r.Name), f.Def, r.Def}, dropType(r.Name), r.Functions)
+			continue
+		}
 		add(r.Signature(), r.Def, r.Def, []string{r.Def}, "DROP TYPE "+quoteIdent(r.Name), r.Functions)
 	}
 	for _, e := range s.Enums {

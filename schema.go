@@ -113,6 +113,9 @@ type RangeType struct {
 	SubtypeDiff string
 	// Multirange is the name of its multirange type.
 	Multirange string
+	// Canonical is its canonical function, which takes and returns it, or nil. The plan creates
+	// and drops it with the range type, and the schema's Functions leave it out.
+	Canonical *Function
 	// Def is the CREATE TYPE statement that creates it.
 	Def string
 	// Functions lists the signatures of the schema's functions, operator classes, types and
