@@ -54,8 +54,8 @@ const (
 	// ChangeColumn changes the clauses of a SQLite column definition that no other kind
 	// describes (Column.Def), such as a conflict clause.
 	ChangeColumn ChangeKind = "change column definition"
-	// ChangeColumnOptions changes a PostgreSQL column's storage, compression, statistics target
-	// or options.
+	// ChangeColumnOptions changes the storage, compression, statistics target or options of a
+	// PostgreSQL column of a table or a materialized view.
 	ChangeColumnOptions ChangeKind = "change column options"
 
 	// AddPrimaryKey adds a primary key.
@@ -412,6 +412,14 @@ func Diff(current, desired *Schema) []Change {
 			out = append(out, Change{Kind: ChangeMaterializedView, Table: dm.Name, From: viewDef(&cm.View), To: viewDef(&dm.View)})
 		}
 		out = append(out, diffIndexes(dm.Name, cm.Indexes, dm.Indexes)...)
+		cur := &Table{Columns: cm.Columns}
+		for _, dc := range dm.Columns {
+			if cc := cur.Column(dc.Name); cc != nil {
+				if from, to := columnOptions(cc), columnOptions(dc); from != to {
+					out = append(out, Change{Kind: ChangeColumnOptions, Table: dm.Name, Object: dc.Name, From: from, To: to})
+				}
+			}
+		}
 	}
 	for _, ct := range current.Tables {
 		if desired.Table(ct.Name) == nil {

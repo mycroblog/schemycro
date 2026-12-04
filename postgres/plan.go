@@ -48,7 +48,8 @@ import (
 //     and checks, and the sequences take the owners that change;
 //  8. the new and changed indexes are created, and those step 2 dropped; then each table gets
 //     one ALTER TABLE for its options and those of its columns, its replica identity and its
-//     row-level security, and
+//     row-level security, each materialized view that stays one ALTER MATERIALIZED VIEW for the
+//     settings of its columns, and
 //     the extended statistics objects are created;
 //  9. the foreign keys are added, one ALTER TABLE per table;
 //  10. the views and the materialized views, and the functions step 6 left, are created or
@@ -914,7 +915,8 @@ func (p *planner) define(f *schemycro.Function) []string {
 // columns, and its replica identity, to des, given the statements before them. A new table, a
 // column that is added, and a column whose type changes (which resets its storage and
 // compression) start from the defaults. The replica identity is set again when the index it
-// uses is dropped by stmts, as PostgreSQL then forgets it.
+// uses is dropped by stmts, as PostgreSQL then forgets it. It also brings the settings of the
+// columns of the materialized views that the plan keeps to des.
 func (p *planner) options(stmts []string) []string {
 	var out []string
 	for _, dt := range p.des.Tables {
@@ -947,17 +949,7 @@ func (p *planner) options(stmts []string) []string {
 					base = &k
 				}
 			}
-			column := "ALTER COLUMN " + quoteIdent(dc.Name) + " "
-			for _, o := range [][3]string{
-				{"STORAGE", base.Storage, dc.Storage},
-				{"COMPRESSION", base.Compression, dc.Compression},
-				{"STATISTICS", base.Statistics, dc.Statistics},
-			} {
-				if o[1] != o[2] {
-					actions = append(actions, column+"SET "+o[0]+" "+cmp.Or(strings.ToUpper(o[2]), "DEFAULT"))
-				}
-			}
-			actions = append(actions, parameters(column, base.Parameters, dc.Parameters)...)
+			actions = append(actions, columnSettings(base, dc)...)
 		}
 		identity := dt.ReplicaIdentity != ct.ReplicaIdentity
 		if index, ok := strings.CutPrefix(dt.ReplicaIdentity, "index "); ok && !identity {
@@ -982,7 +974,53 @@ func (p *planner) options(stmts []string) []string {
 			out = append(out, alterStmt(dt.Name, actions))
 		}
 	}
+	for _, m := range p.des.MaterializedViews {
+		// One the plan creates gets its settings with it (see createObject).
+		if cm := p.cur.MaterializedView(m.Name); cm != nil && !p.goneViews[m.Name] {
+			out = append(out, materializedSettings(cm, m)...)
+		}
+	}
 	return out
+}
+
+// columnSettings returns the ALTER COLUMN actions that bring the storage, compression,
+// statistics target and options of the column base to those of dc, a column of a table or a
+// materialized view.
+func columnSettings(base, dc *schemycro.Column) []string {
+	var out []string
+	column := "ALTER COLUMN " + quoteIdent(dc.Name) + " "
+	for _, o := range [][3]string{
+		{"STORAGE", base.Storage, dc.Storage},
+		{"COMPRESSION", base.Compression, dc.Compression},
+		{"STATISTICS", base.Statistics, dc.Statistics},
+	} {
+		if o[1] != o[2] {
+			out = append(out, column+"SET "+o[0]+" "+cmp.Or(strings.ToUpper(o[2]), "DEFAULT"))
+		}
+	}
+	return append(out, parameters(column, base.Parameters, dc.Parameters)...)
+}
+
+// materializedSettings returns the ALTER MATERIALIZED VIEW statement that brings the settings of
+// the columns of m, a materialized view of des, from those of cur to its own, or from the
+// defaults when cur is nil; or nothing.
+func materializedSettings(cur, m *schemycro.MaterializedView) []string {
+	from := &schemycro.Table{}
+	if cur != nil {
+		from.Columns = cur.Columns
+	}
+	var actions []string
+	for _, dc := range m.Columns {
+		base := from.Column(dc.Name)
+		if base == nil {
+			base = &schemycro.Column{}
+		}
+		actions = append(actions, columnSettings(base, dc)...)
+	}
+	if len(actions) == 0 {
+		return nil
+	}
+	return []string{"ALTER MATERIALIZED VIEW " + quoteIdent(m.Name) + "\n  " + strings.Join(actions, ",\n  ")}
 }
 
 // parameters returns the actions, each prefixed with prefix, that bring the storage parameters

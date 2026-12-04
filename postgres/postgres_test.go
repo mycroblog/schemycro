@@ -324,10 +324,6 @@ func TestUnsupported(t *testing.T) {
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
 		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
 		{"table inheritance", "child", "CREATE TABLE parent (a integer); CREATE TABLE child (b integer) INHERITS (parent)"},
-		{"column storage", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STORAGE EXTERNAL"},
-		{"column compression", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET COMPRESSION pglz"},
-		{"column statistics target", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 1 AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STATISTICS 500"},
-		{"column options", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 1 AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET (n_distinct = 10)"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := t.Context()

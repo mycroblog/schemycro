@@ -392,7 +392,13 @@ WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') ORDER BY c.rel
 
 	err = scan(ctx, q, `
 SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
-       CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE '' END
+       CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN co.collname ELSE '' END,
+       CASE WHEN a.attstorage = t.typstorage THEN ''
+         ELSE CASE a.attstorage WHEN 'p' THEN 'plain' WHEN 'e' THEN 'external' WHEN 'm' THEN 'main' ELSE 'extended' END
+       END,
+       CASE a.attcompression WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' ELSE '' END,
+       COALESCE(a.attstattarget::text, ''),
+       COALESCE((SELECT string_agg(o, E'\n' ORDER BY o COLLATE "C") FROM unnest(a.attoptions) o), '')
 FROM pg_attribute a
 JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -400,10 +406,13 @@ JOIN pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_collation co ON co.oid = a.attcollation
 WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`, s.Name, func(rows *sql.Rows) error {
-		var name string
+		var name, parameters string
 		c := &schemycro.Column{}
-		if err := rows.Scan(&name, &c.Name, &c.Type, &c.Collation); err != nil {
+		if err := rows.Scan(&name, &c.Name, &c.Type, &c.Collation, &c.Storage, &c.Compression, &c.Statistics, &parameters); err != nil {
 			return err
+		}
+		if parameters != "" {
+			c.Parameters = strings.Split(parameters, "\n")
 		}
 		v := view(name)
 		v.Columns = append(v.Columns, c)
@@ -463,9 +472,7 @@ func own(alias string) string {
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: partitioned and foreign
 // tables, the members of an operator family that belong to none of its classes, text search
-// parsers and templates;
-// tables with inheritance; and columns of materialized views with a storage, compression,
-// statistics target or options other than the default.
+// parsers and templates, and tables with inheritance.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
 	err := scan(ctx, q, `
@@ -504,17 +511,6 @@ SELECT kind, object FROM (
     ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid))
   ) AS k(kind, found)
   WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND k.found
-  UNION ALL
-  SELECT k.kind, c.relname || '.' || a.attname
-  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-  JOIN pg_type t ON t.oid = a.atttypid,
-  LATERAL (VALUES
-    ('column storage', a.attstorage <> t.typstorage),
-    ('column compression', a.attcompression <> ''),
-    ('column statistics target', a.attstattarget IS NOT NULL),
-    ('column options', a.attoptions IS NOT NULL)
-  ) AS k(kind, found)
-  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'm' AND a.attnum > 0 AND NOT a.attisdropped AND k.found
 ) o ORDER BY kind, object LIMIT 1`, name, func(rows *sql.Rows) error {
 		found = &schemycro.UnsupportedError{}
 		return rows.Scan(&found.Kind, &found.Name)
