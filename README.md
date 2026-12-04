@@ -114,6 +114,10 @@ What an online plan does differently:
   built that way, then is added with `USING INDEX`. An index stays in the transaction when a foreign key the plan
   adds needs it, when it is the table's replica identity, when it uses a function or collation the plan drops, and
   for a temporal constraint (`WITHOUT OVERLAPS`). A changed index is missing between its drop and its build.
+- **Checks and foreign keys** are added `NOT VALID` in the transaction, which does not read the rows, and validated
+  with `VALIDATE CONSTRAINT` after the commit, which reads them without blocking writes. If rows break one, `Apply`
+  returns the error and the constraint stays `NOT VALID`; once the rows are fixed, the next plan adds it again and
+  validates it. A constraint you declare `NOT VALID` or `NOT ENFORCED` stays so.
 - An index that a failed concurrent build left invalid is built again by the next plan.
 
 `Apply` gives the connection back its own `search_path` and `lock_timeout`.

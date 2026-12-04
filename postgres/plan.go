@@ -174,6 +174,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	p.lateConstraints(&after)
+	p.validateLater(&after)
 	dropViews, createViews := p.views()
 	dropTriggers, createTriggers := p.triggers()
 	dropStatistics, createStatistics := p.statistics()
@@ -240,17 +241,17 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	return &schemycro.Plan{
 		Changes: changes, Statements: inTx,
-		AfterCommit: slices.Concat(after.dropIdx, after.addIdx, after.addCons, comments),
+		AfterCommit: slices.Concat(after.dropIdx, after.addIdx, after.addCons, after.validate, comments),
 	}, nil
 }
 
 // afterCommit holds the statements of an online plan that run after its transaction: the
-// indexes dropped and built concurrently, and the primary keys and unique constraints added
-// with the indexes built for them; and the names of those indexes, and of those constraints
-// by table and name, whose comments wait for them.
+// indexes dropped and built concurrently, the primary keys and unique constraints added with
+// the indexes built for them, and the checks and foreign keys validated; and the names of
+// those indexes, and of those constraints by table and name, whose comments wait for them.
 type afterCommit struct {
-	dropIdx, addIdx, addCons []string
-	indexes, constraints     map[string]bool
+	dropIdx, addIdx, addCons, validate []string
+	indexes, constraints               map[string]bool
 }
 
 // comments reports whether the statement s sets the comment of an index or a constraint that
@@ -340,6 +341,31 @@ func (p *planner) lateConstraints(a *afterCommit) {
 			}
 			a.addCons = append(a.addCons, stmt)
 			a.constraints[dt.Name+"."+k.Name] = true
+		}
+	}
+}
+
+// validateLater makes, in an online plan, the checks and foreign keys that the plan adds to the
+// tables that stay, and the foreign keys of new tables, NOT VALID, so that adding them does not scan the table under its lock, and
+// validates them after the transaction, which reads the rows without blocking writes. A
+// constraint already NOT VALID or NOT ENFORCED in des is left as it is.
+func (p *planner) validateLater(a *afterCommit) {
+	if !p.online {
+		return
+	}
+	for _, dt := range p.des.Tables {
+		for _, k := range dt.Constraints {
+			if k.Kind != schemycro.Check && k.Kind != schemycro.ForeignKey ||
+				strings.HasSuffix(k.Def, " NOT VALID") || strings.Contains(k.Def, "NOT ENFORCED") {
+				continue
+			}
+			add := addConstraint(k)
+			for _, actions := range []map[string][]string{p.alter, p.addFK} {
+				if i := slices.Index(actions[dt.Name], add); i >= 0 {
+					actions[dt.Name][i] = add + " NOT VALID"
+					a.validate = append(a.validate, alterStmt(dt.Name, []string{"VALIDATE CONSTRAINT " + quoteIdent(k.Name)}))
+				}
+			}
 		}
 	}
 }
