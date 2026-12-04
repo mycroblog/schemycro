@@ -301,18 +301,21 @@ ORDER BY c.relname, a.attname, r.attname`, name, func(rows *sql.Rows) error {
 
 	// NOT NULL constraints (contype n) are read as attnotnull.
 	err = scan(ctx, q, `
-SELECT c.relname, con.conname, con.contype::text, pg_get_constraintdef(con.oid), COALESCE(r.relname, '')
+SELECT c.relname, con.conname, con.contype::text, pg_get_constraintdef(con.oid), COALESCE(r.relname, ''),
+       CASE WHEN con.contype IN ('p', 'u') THEN pg_get_indexdef(con.conindid) ELSE '' END, quote_ident(n.nspname)
 FROM pg_constraint con
 JOIN pg_class c ON c.oid = con.conrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_class r ON r.oid = con.confrelid
 WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND con.contype IN ('p', 'u', 'c', 'f', 'x')
 ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
-		var table, kind string
+		var table, kind, qualifier string
 		k := &schemycro.Constraint{}
-		if err := rows.Scan(&table, &k.Name, &kind, &k.Def, &k.References); err != nil {
+		if err := rows.Scan(&table, &k.Name, &kind, &k.Def, &k.References, &k.Index, &qualifier); err != nil {
 			return err
 		}
+		// pg_get_indexdef qualifies the table whatever the search path.
+		k.Index = strings.Replace(k.Index, " ON "+qualifier+".", " ON ", 1)
 		switch kind {
 		case "p":
 			k.Kind = schemycro.PrimaryKey
@@ -337,7 +340,7 @@ ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 	}
 
 	err = scan(ctx, q, `
-SELECT t.relname, i.relname, x.indisunique, pg_get_indexdef(x.indexrelid), quote_ident(n.nspname)
+SELECT t.relname, i.relname, x.indisunique, pg_get_indexdef(x.indexrelid), quote_ident(n.nspname), NOT x.indisvalid
 FROM pg_index x
 JOIN pg_class i ON i.oid = x.indexrelid
 JOIN pg_class t ON t.oid = x.indrelid
@@ -348,7 +351,7 @@ WHERE n.nspname = $1 AND `+own("t")+` AND t.relkind IN ('r', 'm') AND NOT EXISTS
 ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 		var table, qualifier string
 		ix := &schemycro.Index{}
-		if err := rows.Scan(&table, &ix.Name, &ix.Unique, &ix.Def, &qualifier); err != nil {
+		if err := rows.Scan(&table, &ix.Name, &ix.Unique, &ix.Def, &qualifier, &ix.Invalid); err != nil {
 			return err
 		}
 		// pg_get_indexdef qualifies the table whatever the search path.

@@ -618,7 +618,7 @@ func diffIndexes(on string, current, desired []*Index) []Change {
 			add(AddUniqueIndex, d.Name, "", d.Def)
 		case i == nil:
 			add(AddIndex, d.Name, "", d.Def)
-		case i.Def == d.Def && i.Unique == d.Unique:
+		case i.Def == d.Def && i.Unique == d.Unique && !i.Invalid:
 		case d.Unique:
 			add(ChangeUniqueIndex, d.Name, i.Def, d.Def)
 		default:
