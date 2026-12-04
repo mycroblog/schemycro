@@ -19,12 +19,16 @@ import (
 	"strings"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/seal"
 )
 
 // Dialect is the SQLite dialect.
 type Dialect struct{}
 
 var _ schemycro.Dialect = (*Dialect)(nil)
+
+// Sealed implements schemycro.Dialect. It does nothing.
+func (d *Dialect) Sealed(seal.Token) {}
 
 // New returns the SQLite dialect.
 func New() *Dialect { return &Dialect{} }

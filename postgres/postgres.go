@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/seal"
 )
 
 // Dialect is the PostgreSQL dialect for the tables of one schema.
@@ -26,6 +27,9 @@ type Dialect struct {
 }
 
 var _ schemycro.Dialect = (*Dialect)(nil)
+
+// Sealed implements schemycro.Dialect. It does nothing.
+func (d *Dialect) Sealed(seal.Token) {}
 
 // New returns the dialect for the tables of schema, such as "public".
 func New(schema string) *Dialect { return &Dialect{schema: schema} }

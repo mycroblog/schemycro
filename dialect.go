@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"github.com/mycroblog/schemycro/internal/seal"
 )
 
 // Plan is what brings a database from its current schema to the desired one.
@@ -16,7 +18,8 @@ type Plan struct {
 	Statements []string
 }
 
-// Dialect is what each database supplies. The packages sqlite and postgres implement it.
+// Dialect is what each database supplies. The packages sqlite and postgres implement it, and
+// nothing outside this module can: a minor version may add methods to it.
 type Dialect interface {
 	// Desired runs ddl on the scratch database dev and inspects the tables it creates. The
 	// dialect documents what dev must be and how it cleans up.
@@ -32,6 +35,9 @@ type Dialect interface {
 	// Apply runs the statements of p on conn in one transaction, which it rolls back if any
 	// statement fails.
 	Apply(ctx context.Context, conn *sql.Conn, p *Plan) error
+	// Sealed does nothing. Its argument, which no other module can name, keeps Dialect from
+	// being implemented outside this one.
+	Sealed(seal.Token)
 }
 
 // UnsupportedError reports a schema object that the library does not handle, such as a view.
