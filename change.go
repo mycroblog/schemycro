@@ -221,6 +221,17 @@ const (
 	// and casts the values of its columns to text and back, which can fail.
 	ChangeRange ChangeKind = "change range"
 
+	// AddEnum adds an enum type.
+	AddEnum ChangeKind = "add enum"
+	// DropEnum drops an enum type.
+	DropEnum ChangeKind = "drop enum"
+	// AddEnumValue adds a label to an enum type, which keeps its other labels in their order.
+	AddEnumValue ChangeKind = "add enum value"
+	// ChangeEnum drops labels of an enum type or changes their order; the plan drops it and
+	// creates it again, and casts the values of its columns to text and back, which fails if a
+	// value holds a label that goes.
+	ChangeEnum ChangeKind = "change enum"
+
 	// AddSequence adds a sequence.
 	AddSequence ChangeKind = "add sequence"
 	// DropSequence drops a sequence.
@@ -271,15 +282,17 @@ type Change struct {
 	Kind ChangeKind
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
-	// domain, of the composite type, of the range type, of the sequence, of the text search dictionary or configuration, or that of the operator, class or
-	// family (see diffOperators).
+	// domain, of the composite type, of the range type, of the enum type, of the sequence, of
+	// the text search dictionary or configuration, or that of the operator, class or family (see
+	// diffOperators).
 	Table string
-	// Object is the column, constraint, index, statistics object, policy, rule, or trigger the
-	// change is about: a constraint's name, or the column of an unnamed SQLite column
-	// constraint. It is empty for a change of the table itself and for an unnamed SQLite table
-	// constraint. For ChangeComment and ChangePrivileges, it names the object and its kind, such
-	// as "table t", "column t.c", "constraint t.k", "index i", "trigger t.x", or the signature of
-	// a function, a domain or another object that has one (see Function.Signature).
+	// Object is the column, constraint, index, statistics object, policy, rule, trigger, or label
+	// of an enum type the change is about: a constraint's name, or the column of an unnamed
+	// SQLite column constraint. It is empty for a change of the table itself and for an unnamed
+	// SQLite table constraint. For ChangeComment and ChangePrivileges, it names the object and
+	// its kind, such as "table t", "column t.c", "constraint t.k", "index i", "trigger t.x", or
+	// the signature of a function, a domain or another object that has one (see
+	// Function.Signature).
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
 	// type, a default, an expression, or the definition of a constraint, an index, a view, a
@@ -333,6 +346,7 @@ func Diff(current, desired *Schema) []Change {
 	out = append(out, diffDomains(current.Domains, desired.Domains)...)
 	out = append(out, diffTypes(current.Types, desired.Types)...)
 	out = append(out, diffRanges(current.Ranges, desired.Ranges)...)
+	out = append(out, diffEnums(current.Enums, desired.Enums)...)
 	out = append(out, diffSequences(current.Sequences, desired.Sequences)...)
 	for _, cf := range current.Functions {
 		if desired.Function(cf.Signature()) == nil {
@@ -746,6 +760,54 @@ func diffRanges(current, desired []*RangeType) []Change {
 			out = append(out, Change{Kind: AddRange, Table: d.Name, To: d.Def})
 		case c.Def != d.Def:
 			out = append(out, Change{Kind: ChangeRange, Table: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
+}
+
+// diffEnums lists the changes between the enum types of the schemas. A change's Table is the
+// enum type's name. When the labels of the current type are all kept, in their order, each label
+// that comes is one AddEnumValue whose Object is the label; otherwise the type changes as a whole.
+func diffEnums(current, desired []*EnumType) []Change {
+	find := func(es []*EnumType, name string) *EnumType {
+		for _, e := range es {
+			if e.Name == name {
+				return e
+			}
+		}
+		return nil
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropEnum, Table: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		c := find(current, d.Name)
+		switch {
+		case c == nil:
+			out = append(out, Change{Kind: AddEnum, Table: d.Name, To: d.Def})
+		case slices.Equal(keptLabels(c.Labels, d.Labels), c.Labels):
+			for _, l := range d.Labels {
+				if !slices.Contains(c.Labels, l) {
+					out = append(out, Change{Kind: AddEnumValue, Table: d.Name, Object: l, To: l})
+				}
+			}
+		default:
+			out = append(out, Change{Kind: ChangeEnum, Table: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
+}
+
+// keptLabels returns the labels of desired that are also in current, in the order of desired.
+// An enum type whose keptLabels equal its current labels only gains labels.
+func keptLabels(current, desired []string) []string {
+	var out []string
+	for _, l := range desired {
+		if slices.Contains(current, l) {
+			out = append(out, l)
 		}
 	}
 	return out

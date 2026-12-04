@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mycroblog/schemycro"
@@ -188,6 +189,36 @@ func TestDiffViews(t *testing.T) {
 		{Kind: schemycro.AddView, Table: "new", To: "SELECT 2"},
 		{Kind: schemycro.ChangeView, Table: "options", From: "SELECT t.a FROM t", To: "SELECT t.a FROM t with (check_option=local)"},
 		{Kind: schemycro.ChangeView, Table: "query", From: "SELECT t.a FROM t", To: "SELECT t.a, t.b FROM t"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+	if again := schemycro.Diff(desired, desired); len(again) != 0 {
+		t.Errorf("Diff of a schema with itself = %v", again)
+	}
+}
+
+func TestDiffEnums(t *testing.T) {
+	enum := func(name string, labels ...string) *schemycro.EnumType {
+		return &schemycro.EnumType{Name: name, Labels: labels, Def: name + " " + strings.Join(labels, ",")}
+	}
+	current := &schemycro.Schema{Enums: []*schemycro.EnumType{
+		enum("added", "a", "c"), enum("dropped", "a", "b"), enum("empty"), enum("gone", "x"),
+		enum("moved", "a", "b"), enum("same", "a", "b"),
+	}}
+	desired := &schemycro.Schema{Enums: []*schemycro.EnumType{
+		enum("added", "z", "a", "b", "c"), enum("dropped", "a"), enum("empty", "a"),
+		enum("moved", "b", "a"), enum("new", "n"), enum("same", "a", "b"),
+	}}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{
+		{Kind: schemycro.AddEnumValue, Table: "added", Object: "b", To: "b"},
+		{Kind: schemycro.AddEnumValue, Table: "added", Object: "z", To: "z"},
+		{Kind: schemycro.ChangeEnum, Table: "dropped", From: "dropped a,b", To: "dropped a"},
+		{Kind: schemycro.AddEnumValue, Table: "empty", Object: "a", To: "a"},
+		{Kind: schemycro.DropEnum, Table: "gone", From: "gone x"},
+		{Kind: schemycro.ChangeEnum, Table: "moved", From: "moved a,b", To: "moved b,a"},
+		{Kind: schemycro.AddEnum, Table: "new", To: "new n"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Diff:\n got %v\nwant %v", got, want)

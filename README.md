@@ -71,7 +71,7 @@ If the schema or the database holds something schemycro does not handle (see [Li
 | Materialized views | | ✓ |
 | Functions, procedures and aggregates | | ✓ |
 | Sequences (including `serial`) and identity columns | | ✓ |
-| Domains, composite types and range types | | ✓ |
+| Domains, composite types, range types and enum types | | ✓ |
 | Collations, operators, operator classes and families | | ✓ |
 | Text search dictionaries and configurations | | ✓ |
 | Comments on all of the above | | ✓ |
@@ -118,13 +118,18 @@ On PostgreSQL:
 | Domain | Default, `NOT NULL`, checks | When its base type or collation changes |
 | Composite type | Attributes added, dropped or changing type | |
 | Range type | | When it changes |
+| Enum type | Labels added, the others kept in order | When a label goes or the order changes, or the plan uses an added label (see below) |
 | Sequence, identity column | All options | |
 
 When a function body or a text search object changes in place, the indexes, checks and stored generated columns that
 use it are built and computed again, because PostgreSQL does not do this by itself.
 
-Columns that hold a domain, composite type or range type whose definition changes are cast to text (or to the
-domain's base type) and back around the change, so their values are kept.
+Columns that hold a domain, composite type, range type or enum type whose definition changes are cast to text (or to
+the domain's base type) and back around the change, so their values are kept.
+
+PostgreSQL refuses to use an enum label in the transaction that adds it. When a definition of your schema holds an
+added label as a string literal (a default, a check, a view, a function, and so on), or the plan casts values of
+another type to the enum, the plan creates the enum type again instead of adding the label in place.
 
 An object created again gets the comments and privileges your schema declares. A view or a function created again
 keeps its owner. Any other object the plan creates is owned by the role that runs `Apply`.
@@ -181,21 +186,22 @@ the changes that lose data.
 | Domain | `AddDomain`, `DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`, `DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck` |
 | Composite type | `AddType`, `DropType`, `AddTypeAttribute`, `DropTypeAttribute`, `ChangeTypeAttribute` |
 | Range type | `AddRange`, `DropRange`, `ChangeRange` |
+| Enum type | `AddEnum`, `DropEnum`, `AddEnumValue` (`Object` is the label), `ChangeEnum` |
 | Sequence | `AddSequence`, `DropSequence`, `ChangeSequence` |
 | Comment | `ChangeComment` (`Object` names the object, such as `table t` or `column t.c`) |
 | Privileges | `ChangePrivileges` (`Object` names the object, as for comments) |
 
 These kinds can fail on existing rows: `AddNotNullColumn`, `SetColumnNotNull`, `AddUniqueIndex`,
 `ChangeUniqueIndex`, `AddCheck`, `ChangeCheck`, `AddExclusion`, `ChangeExclusion`, `ChangeCollation`,
-`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`, `ChangeTypeAttribute` and `ChangeRange`.
+`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`, `ChangeTypeAttribute`, `ChangeRange` and `ChangeEnum`
+(when a row holds a label that goes).
 
 ## Limits
 
-- **Unsupported objects are refused, not ignored.** On PostgreSQL these are enums and other types besides domains,
-  composite and range types; range types with a canonical function; partitioned, foreign and inheriting tables;
-  window functions; operator family members outside its classes; text search parsers and templates; conversions; and
-  non-default column settings (storage, compression, statistics target, options) on materialized views. On SQLite
-  they are virtual tables.
+- **Unsupported objects are refused, not ignored.** On PostgreSQL these are base and shell types; range types with a
+  canonical function; partitioned, foreign and inheriting tables; window functions; operator family members outside
+  its classes; text search parsers and templates; conversions; and non-default column settings (storage,
+  compression, statistics target, options) on materialized views. On SQLite they are virtual tables.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.

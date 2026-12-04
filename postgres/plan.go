@@ -24,13 +24,14 @@ import (
 //     types change, and those between tables that go, are dropped, one ALTER TABLE per table;
 //  2. the indexes that change or go, and those that call a function that changes or goes, are
 //     dropped;
-//  3. the sequences lose the owners that change or whose sequence goes (see owners); the
+//  3. the enum types gain the labels they gain in place (see alterEnums); the sequences lose
+//     the owners that change or whose sequence goes (see owners); the
 //     domains the plan keeps drop the defaults, NOT NULL and checks that change (see
 //     alterDomains), and the composite types drop and add attributes (see alterTypes); what
 //     calls a function that the plan drops is removed: defaults, generated
 //     columns and checks, and the columns of a domain the plan drops are cast to its base type,
-//     and those of a range type it drops or of a composite type it drops or changes the type of
-//     an attribute of, to text (see cast), one ALTER TABLE per table;
+//     and those of a range type or an enum type it drops or of a composite type it drops or
+//     changes the type of an attribute of, to text (see cast), one ALTER TABLE per table;
 //  4. the tables and the other functions that go, or that the plan drops to create again, are
 //     dropped, dependents first;
 //  5. each table that stays and calls no function that the plan creates or changes gets one
@@ -65,7 +66,13 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	in := standIns{create: map[string][]string{}, drop: map[string]string{}}
+	addValues := alterEnums(cur, des)
+	in := standIns{create: map[string][]string{}, drop: map[string]string{}, kept: map[string]string{}}
+	for _, e := range cur.Enums {
+		if _, ok := addValues[e.Signature()]; ok {
+			in.kept[e.Signature()] = e.Def
+		}
+	}
 	pc, pd := withStandIns(cur, in), withStandIns(des, in)
 	p := planner{
 		cur: pc, des: pd, changes: schemycro.Diff(pc, pd),
@@ -151,6 +158,9 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	firstDomains, lastDomains := p.alterDomains()
 	firstTypes, lastTypes := p.alterTypes()
 	firstOwners, lastOwners := p.owners()
+	for _, e := range des.Enums {
+		stmts = append(stmts, addValues[e.Signature()]...)
+	}
 	stmts = append(stmts, firstOwners...)
 	stmts = append(stmts, firstDomains...)
 	stmts = append(stmts, firstTypes...)
@@ -449,8 +459,8 @@ func (p *planner) castsType(c *schemycro.Column) bool {
 	return ok
 }
 
-// cast returns the type that c, a column of cur, holds while the plan drops a range type or a
-// composite type it holds, itself or through other types and domains, or changes the type of an
+// cast returns the type that c, a column of cur, holds while the plan drops a range type, an enum
+// type or a composite type it holds, itself or through other types and domains, or changes the type of an
 // attribute of such a composite type (text); or else drops its domain (the domain's base type);
 // and true; or false.
 func (p *planner) cast(c *schemycro.Column) (string, bool) {
@@ -463,6 +473,11 @@ func (p *planner) cast(c *schemycro.Column) (string, bool) {
 	for _, r := range p.cur.Ranges {
 		if p.goneFns[r.Signature()] {
 			retyped[r.Signature()] = true
+		}
+	}
+	for _, e := range p.cur.Enums {
+		if p.goneFns[e.Signature()] {
+			retyped[e.Signature()] = true
 		}
 	}
 	if p.calls(c.Functions, retyped) {

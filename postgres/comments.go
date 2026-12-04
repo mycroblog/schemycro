@@ -161,6 +161,11 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 		grants(granted{grant: "TYPE " + quoteIdent(r.Name), privileges: &r.Privileges, defaults: &r.DefaultPrivileges,
 			owner: &r.Owner})
 	}
+	for _, e := range s.Enums {
+		standIn(e.Signature(), "TYPE "+quoteIdent(e.Name), &e.Comment)
+		grants(granted{grant: "TYPE " + quoteIdent(e.Name), privileges: &e.Privileges, defaults: &e.DefaultPrivileges,
+			owner: &e.Owner})
+	}
 	for _, q := range s.Sequences {
 		standIn(q.Signature(), "SEQUENCE "+quoteIdent(q.Name), &q.Comment)
 		grants(granted{grant: "SEQUENCE " + quoteIdent(q.Name), privileges: &q.Privileges, defaults: &q.DefaultPrivileges,
@@ -227,8 +232,8 @@ SELECT k.key, d.description FROM pg_description d JOIN (
   FROM pg_ts_config c WHERE c.cfgnamespace IN (SELECT oid FROM ns)
   UNION ALL
   SELECT 'pg_type'::regclass, t.oid, 0,
-    CASE t.typtype WHEN 'd' THEN 'domain ' WHEN 'c' THEN 'type ' ELSE 'range ' END || t.typname || '()'
-  FROM pg_type t WHERE t.typnamespace IN (SELECT oid FROM ns) AND t.typtype IN ('d', 'c', 'r')
+    CASE t.typtype WHEN 'd' THEN 'domain ' WHEN 'c' THEN 'type ' WHEN 'e' THEN 'enum ' ELSE 'range ' END || t.typname || '()'
+  FROM pg_type t WHERE t.typnamespace IN (SELECT oid FROM ns) AND t.typtype IN ('d', 'c', 'r', 'e')
 ) k ON k.classoid = d.classoid AND k.oid = d.objoid AND k.objsubid = d.objsubid
 ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
 		var key, comment string
