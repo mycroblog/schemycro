@@ -419,6 +419,15 @@ type Table struct {
 	// Parameters are, on PostgreSQL, the table's storage parameters as name=value, those of its
 	// TOAST table prefixed with "toast.", sorted.
 	Parameters []string
+	// PartitionBy is, on PostgreSQL, the partition key of a partitioned table as
+	// pg_get_partkeydef writes it, such as "RANGE (created_at)"; empty for a table that is not
+	// partitioned.
+	PartitionBy string
+	// PartitionOf is, on PostgreSQL, the partitioned table a partition belongs to, and
+	// PartitionBound its bound as pg_get_expr writes it, such as "FOR VALUES FROM (0) TO (10)" or
+	// "DEFAULT"; both are empty for a table that is not a partition. A partition's columns are its
+	// partitioned table's.
+	PartitionOf, PartitionBound string
 	// ReplicaIdentity is, on PostgreSQL, the table's replica identity when it is not the default:
 	// "full", "nothing", or "index" and the name of the index. It is empty for the default.
 	ReplicaIdentity string
@@ -545,6 +554,9 @@ type Constraint struct {
 	Def string
 	// References is the table a foreign key references, or empty.
 	References string
+	// Inherited reports, on PostgreSQL, that a partition has the constraint from its partitioned
+	// table, which creates it: Diff ignores it while the table stays a partition.
+	Inherited bool
 	// Index is, on PostgreSQL, the CREATE INDEX statement of the index a primary key or a unique
 	// constraint uses, written as Index.Def; empty for other constraints. Diff ignores it, as
 	// Def determines it.
@@ -572,6 +584,9 @@ type Index struct {
 	// Def is the canonical CREATE INDEX statement: pg_get_indexdef with the schema
 	// qualification removed on PostgreSQL, the normalized stored statement on SQLite.
 	Def string
+	// Inherited reports, on PostgreSQL, that a partition has the index from its partitioned
+	// table, which creates it: Diff ignores it while the table stays a partition.
+	Inherited bool
 	// Invalid reports, on PostgreSQL, that the index is not valid (indisvalid), as a failed
 	// CREATE INDEX CONCURRENTLY leaves it: Diff reports a change, so that the plan builds it
 	// again.

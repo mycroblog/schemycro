@@ -318,15 +318,27 @@ func TestRangeWithCanonicalFunctionUsedElsewhere(t *testing.T) {
 	}
 }
 
+// partitionColumn is the DDL of a partitioned table and its partition, which TestUnsupported
+// gives a column setting of the partition's own.
+const partitionColumn = "CREATE TABLE p (a integer, b integer DEFAULT 1, c text) PARTITION BY RANGE (a); " +
+	"CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10); "
+
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
-		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
+		{"partition column", "p1.b", partitionColumn + "ALTER TABLE p1 ALTER b SET DEFAULT 2"},
+		{"partition column", "p1.g", "CREATE TABLE p (a integer, g integer GENERATED ALWAYS AS (a * 2) STORED) PARTITION BY RANGE (a); " +
+			"CREATE TABLE p1 (a integer, g integer GENERATED ALWAYS AS (a * 3) STORED); ALTER TABLE p ATTACH PARTITION p1 FOR VALUES FROM (0) TO (10)"},
+		{"partition column", "p1.b", partitionColumn + "ALTER TABLE p1 ALTER b SET NOT NULL"},
+		{"partition column", "p1.c", partitionColumn + "ALTER TABLE p1 ALTER c SET STORAGE external"},
+		{"partition column", "p1.c", partitionColumn + "ALTER TABLE p1 ALTER c SET COMPRESSION pglz"},
+		{"partition column", "p1.b", partitionColumn + "ALTER TABLE p1 ALTER b SET STATISTICS 50"},
+		{"partition column", "p1.b", partitionColumn + "ALTER TABLE p1 ALTER b SET (n_distinct = 5)"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
 		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
 		{"table inheritance", "child", "CREATE TABLE parent (a integer); CREATE TABLE child (b integer) INHERITS (parent)"},
 	} {
-		t.Run(tc.kind, func(t *testing.T) {
+		t.Run(tc.kind+" "+tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			c := conn(t)
 			d := postgres.New(schema(t, c, ""))
@@ -341,6 +353,17 @@ func TestUnsupported(t *testing.T) {
 				t.Errorf("Inspect: %v, want %s %s unsupported", err, tc.kind, tc.name)
 			}
 		})
+	}
+}
+
+func TestPartitionOfATableOfAnotherSchema(t *testing.T) {
+	c := conn(t)
+	other := schema(t, c, "CREATE TABLE p (a integer) PARTITION BY RANGE (a)")
+	name := schema(t, c, "CREATE TABLE p1 PARTITION OF "+other+".p FOR VALUES FROM (0) TO (10)")
+	_, err := postgres.New(name).Inspect(t.Context(), c)
+	var u *schemycro.UnsupportedError
+	if !errors.As(err, &u) || u.Kind != "partition of a table of another schema" || u.Name != "p1" {
+		t.Errorf("Inspect: %v, want partition of a table of another schema p1 unsupported", err)
 	}
 }
 
@@ -1533,6 +1556,10 @@ func TestBlocking(t *testing.T) {
 		{"stored expression", "CREATE TABLE t (a integer, b integer GENERATED ALWAYS AS (a * 2) STORED)",
 			"CREATE TABLE t (a integer, b integer GENERATED ALWAYS AS (a * 3) STORED)", false, []string{"t"}},
 		{"unlogged", "CREATE TABLE t (a integer)", "CREATE UNLOGGED TABLE t (a integer)", true, []string{"t"}},
+		{"attach partition", "CREATE TABLE p (a integer) PARTITION BY RANGE (a); CREATE TABLE t (a integer)",
+			"CREATE TABLE p (a integer) PARTITION BY RANGE (a); CREATE TABLE t PARTITION OF p FOR VALUES FROM (0) TO (10)", true, []string{"t"}},
+		{"new partition", "CREATE TABLE p (a integer) PARTITION BY RANGE (a)",
+			"CREATE TABLE p (a integer) PARTITION BY RANGE (a); CREATE TABLE t PARTITION OF p FOR VALUES FROM (0) TO (10)", true, nil},
 		{"storage parameter", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer) WITH (fillfactor = 50)", false, nil},
 		{"comment", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer); COMMENT ON TABLE t IS 'x'", false, nil},
 		{"domain check", "CREATE DOMAIN d AS integer; CREATE TABLE t (a d); CREATE TABLE u (a integer)",
@@ -1577,5 +1604,39 @@ func TestBlocking(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestAttachKeepsWhatThePartitionedTableGives(t *testing.T) {
+	p := converge(t,
+		`CREATE TABLE r (id integer PRIMARY KEY);
+		 CREATE TABLE p (a integer CONSTRAINT p_a_fkey REFERENCES r, b integer) PARTITION BY RANGE (a);
+		 CREATE INDEX p_b ON p (b);
+		 CREATE TABLE t (a integer CONSTRAINT p_a_fkey REFERENCES r, b integer);
+		 CREATE INDEX t_b_idx ON t (b)`,
+		`CREATE TABLE r (id integer PRIMARY KEY);
+		 CREATE TABLE p (a integer CONSTRAINT p_a_fkey REFERENCES r, b integer) PARTITION BY RANGE (a);
+		 CREATE INDEX p_b ON p (b);
+		 CREATE TABLE t PARTITION OF p FOR VALUES FROM (0) TO (10)`,
+		schemycro.AttachPartition)
+	// The table has the foreign key and the index that its partitioned table would give it: the
+	// plan neither drops nor creates them.
+	want := []string{`ALTER TABLE "p" ATTACH PARTITION "t" FOR VALUES FROM (0) TO (10)`}
+	if !slices.Equal(p.Statements, want) {
+		t.Errorf("plan:\n%s\nwant:\n%s", strings.Join(p.Statements, ";\n"), strings.Join(want, ";\n"))
+	}
+}
+
+func TestPartitionedTableColumnsDependOnTheirTypes(t *testing.T) {
+	c := conn(t)
+	s, err := postgres.New(schema(t, c, `CREATE DOMAIN dm AS integer;
+		CREATE TABLE t (a integer, d dm);
+		CREATE TABLE p (a integer, d dm) PARTITION BY RANGE (a)`)).Inspect(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := s.Table("t").Column("d").DependsOn
+	if got := s.Table("p").Column("d").DependsOn; len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("DependsOn of p.d = %q, want %q as t.d", got, want)
 	}
 }

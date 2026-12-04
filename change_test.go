@@ -50,6 +50,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.ChangeComment, schemycro.ChangePrivileges,
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
+		schemycro.AttachPartition, schemycro.DetachPartition,
 	} {
 		want := slices.Contains(destructive, k)
 		if got := (schemycro.Change{Kind: k, Table: "t"}).Destructive(); got != want {
@@ -394,5 +395,86 @@ func TestDiffMaterializedViews(t *testing.T) {
 	}
 	if again := schemycro.Diff(desired, desired); len(again) != 0 {
 		t.Errorf("Diff of a schema with itself = %v", again)
+	}
+}
+
+func TestDiffPartitions(t *testing.T) {
+	col := func(names ...string) []*schemycro.Column {
+		var out []*schemycro.Column
+		for _, n := range names {
+			out = append(out, &schemycro.Column{Name: n, Type: "integer"})
+		}
+		return out
+	}
+	check := func(name, def string, inherited bool) *schemycro.Constraint {
+		return &schemycro.Constraint{Name: name, Kind: schemycro.Check, Def: def, Inherited: inherited}
+	}
+	fk := &schemycro.Constraint{Name: "p_a_fkey", Kind: schemycro.ForeignKey, Def: "FOREIGN KEY (a) REFERENCES r(id)", Inherited: true}
+	index := func(name, def string, inherited bool) *schemycro.Index {
+		return &schemycro.Index{Name: name, Def: def, Inherited: inherited}
+	}
+	current := &schemycro.Schema{Tables: []*schemycro.Table{
+		{Name: "p", PartitionBy: "RANGE (a)", Columns: col("a")},
+		// p1 stays a partition: what it has from p is not compared.
+		{Name: "p1", PartitionOf: "p", PartitionBound: "FOR VALUES FROM (0) TO (10)", Columns: col("a"),
+			Constraints: []*schemycro.Constraint{check("p_a_check", "CHECK (a > 0)", true)},
+			Indexes:     []*schemycro.Index{index("p1_a_idx", "CREATE INDEX p1_a_idx ON p1 (a)", true)}},
+		// p2 gets another bound: it is compared whole.
+		{Name: "p2", PartitionOf: "p", PartitionBound: "FOR VALUES FROM (10) TO (20)", Columns: col("a")},
+		// t becomes a partition: it keeps its index, which is the one p gives it, and its check.
+		{Name: "t", Columns: col("a", "b"),
+			Constraints: []*schemycro.Constraint{check("t_b_check", "CHECK (b > 0)", false)},
+			Indexes:     []*schemycro.Index{index("t_a_idx", "CREATE INDEX t_a_idx ON t (a)", false)}},
+	}}
+	desired := &schemycro.Schema{Tables: []*schemycro.Table{
+		{Name: "p", PartitionBy: "RANGE (a)", Columns: col("a", "b")},
+		{Name: "p1", PartitionOf: "p", PartitionBound: "FOR VALUES FROM (0) TO (10)", Columns: col("a", "b"),
+			Constraints: []*schemycro.Constraint{check("p_a_check", "CHECK (a > 1)", true), fk},
+			Indexes:     []*schemycro.Index{index("p1_b_idx", "CREATE INDEX p1_b_idx ON p1 (b)", true)}},
+		{Name: "p2", PartitionOf: "p", PartitionBound: "FOR VALUES FROM (10) TO (30)", Columns: col("a", "b")},
+		{Name: "t", PartitionOf: "p", PartitionBound: "FOR VALUES FROM (30) TO (40)", Columns: col("a", "b"),
+			Constraints: []*schemycro.Constraint{check("t_b_check", "CHECK (b > 0)", false), check("p_a_check", "CHECK (a > 1)", true), fk},
+			Indexes: []*schemycro.Index{index("t_a_idx", "CREATE INDEX t_a_idx ON t (a)", true),
+				index("t_b_idx", "CREATE INDEX t_b_idx ON t (b)", true)}},
+	}}
+	var got []string
+	for _, c := range schemycro.Diff(current, desired) {
+		got = append(got, fmt.Sprintf("%s %s.%s %q", c.Kind, c.Table, c.Object, c.To))
+	}
+	want := []string{
+		`add column p.b ""`,
+		`attach partition p2. "p FOR VALUES FROM (10) TO (30)"`,
+		`detach partition p2. ""`,
+		`add column p2.b ""`,
+		`attach partition t. "p FOR VALUES FROM (30) TO (40)"`,
+		`add check t.p_a_check "CHECK (a > 1)"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestDiffRecreatesTablesThatChangeTheirPartitioning(t *testing.T) {
+	current := &schemycro.Schema{Tables: []*schemycro.Table{
+		{Name: "p", PartitionBy: "LIST (a)"}, {Name: "q"}, {Name: "s", PartitionBy: "RANGE (a)"}, {Name: "u", PartitionBy: "RANGE (a)"},
+		{Name: "p1", PartitionOf: "p", PartitionBound: "FOR VALUES IN (1)"},
+		{Name: "s1", PartitionOf: "s", PartitionBound: "FOR VALUES FROM (0) TO (10)"},
+		{Name: "u1", PartitionOf: "u", PartitionBound: "FOR VALUES FROM (0) TO (10)"},
+	}}
+	desired := &schemycro.Schema{Tables: []*schemycro.Table{
+		{Name: "p", PartitionBy: "RANGE (b)"}, {Name: "q", PartitionBy: "RANGE (a)"}, {Name: "s"}, {Name: "u", PartitionBy: "RANGE (a)"},
+		// p1 keeps the text of its bound, but p is created again: it is detached and attached.
+		{Name: "p1", PartitionOf: "p", PartitionBound: "FOR VALUES IN (1)"},
+		{Name: "s1"},
+		{Name: "u1", PartitionOf: "u", PartitionBound: "FOR VALUES FROM (0) TO (10)"},
+	}}
+	var got []string
+	for _, c := range schemycro.Diff(current, desired) {
+		got = append(got, string(c.Kind)+" "+c.Table)
+	}
+	want := []string{"add table p", "drop table p", "attach partition p1", "detach partition p1", "add table q", "drop table q",
+		"add table s", "drop table s", "detach partition s1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff: got %q, want %q", got, want)
 	}
 }

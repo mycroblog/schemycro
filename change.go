@@ -252,6 +252,14 @@ const (
 	// ChangeConversion changes a conversion; the plan drops it and creates it again.
 	ChangeConversion ChangeKind = "change conversion"
 
+	// AttachPartition makes a table a partition of a partitioned table, or gives a partition
+	// another bound or parent (after DetachPartition); To is the partitioned table and the
+	// bound. PostgreSQL checks that the table's rows fit the bound.
+	AttachPartition ChangeKind = "attach partition"
+	// DetachPartition makes a partition a table of its own, keeping its rows, or detaches it to
+	// attach it again (see AttachPartition); From is the partitioned table and the bound.
+	DetachPartition ChangeKind = "detach partition"
+
 	// AddSequence adds a sequence.
 	AddSequence ChangeKind = "add sequence"
 	// DropSequence drops a sequence.
@@ -427,23 +435,92 @@ func Diff(current, desired *Schema) []Change {
 			}
 		}
 	}
+	// A table that becomes partitioned, stops being partitioned or changes its partition key is
+	// dropped and created again; its partitions are detached from it and attached to the new
+	// one, or become tables of their own.
 	for _, ct := range current.Tables {
-		if desired.Table(ct.Name) == nil {
+		if dt := desired.Table(ct.Name); dt == nil || dt.PartitionBy != ct.PartitionBy {
 			out = append(out, Change{Kind: DropTable, Table: ct.Name})
 		}
 	}
 	for _, dt := range desired.Tables {
 		ct := current.Table(dt.Name)
-		if ct == nil {
+		if ct == nil || dt.PartitionBy != ct.PartitionBy {
 			out = append(out, Change{Kind: AddTable, Table: dt.Name})
 			continue
 		}
-		out = append(out, diffTable(ct, dt)...)
+		parent := current.Table(ct.PartitionOf)
+		again := parent != nil && desired.Table(parent.Name) != nil && desired.Table(parent.Name).PartitionBy != parent.PartitionBy
+		out = append(out, diffPartitions(ct, dt, again)...)
 	}
 	out = append(out, diffComments(current, desired)...)
 	out = append(out, diffPrivileges(current, desired)...)
 	SortChanges(out)
 	return out
+}
+
+// diffPartitions lists the changes of the table ct into dt, where either is a partition: the
+// partitions it detaches and attaches, then the changes of the table. A partition of a table
+// that is created again (again) is detached from it and attached to the new one. The columns of
+// a partition that keeps its partitioned table and bound follow its partitioned table's, and what
+// it has from its partitioned table is not compared. A table that becomes a partition, or that
+// is detached to be attached again, is compared whole, except that it is not given what its
+// partitioned table gives it when it is attached, other than its checks, which ATTACH PARTITION
+// needs; a partition detached makes what it had from its partitioned table its own.
+func diffPartitions(ct, dt *Table, again bool) []Change {
+	var out []Change
+	from, to := partition(ct), partition(dt)
+	moves := from != to || again
+	if moves && from != "" {
+		out = append(out, Change{Kind: DetachPartition, Table: dt.Name, From: from})
+	}
+	if moves && to != "" {
+		out = append(out, Change{Kind: AttachPartition, Table: dt.Name, To: to})
+	}
+	switch {
+	case !moves && to != "":
+		ct, dt = local(ct, nil), local(dt, nil)
+		ct.Columns, dt.Columns = nil, nil
+	case dt.PartitionOf != "":
+		dt = local(dt, ct)
+	}
+	return append(out, diffTable(ct, dt)...)
+}
+
+// partition describes the partitioned table and the bound of the partition t, or is empty.
+func partition(t *Table) string {
+	if t.PartitionOf == "" {
+		return ""
+	}
+	return t.PartitionOf + " " + t.PartitionBound
+}
+
+// local returns a copy of the partition t without the constraints and indexes it has from its
+// partitioned table, other than its checks and those that keep has the same when keep, the
+// table it is before it becomes a partition, is not nil.
+func local(t, keep *Table) *Table {
+	out := *t
+	out.Constraints, out.Indexes = nil, nil
+	for _, k := range t.Constraints {
+		if !k.Inherited {
+			out.Constraints = append(out.Constraints, k)
+		} else if keep != nil {
+			// ATTACH PARTITION needs the checks of the partitioned table on the table.
+			if c := keep.Constraint(k.Key()); k.Kind == Check || c != nil && c.Kind == k.Kind && c.Def == k.Def {
+				out.Constraints = append(out.Constraints, k)
+			}
+		}
+	}
+	for _, i := range t.Indexes {
+		if !i.Inherited {
+			out.Indexes = append(out.Indexes, i)
+		} else if keep != nil {
+			if c := keep.Index(i.Name); c != nil && c.Def == i.Def {
+				out.Indexes = append(out.Indexes, i)
+			}
+		}
+	}
+	return &out
 }
 
 func diffTable(ct, dt *Table) []Change {

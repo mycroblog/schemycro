@@ -197,13 +197,17 @@ SELECT c.relname, c.relpersistence = 'u',
        CASE c.relreplident WHEN 'f' THEN 'full' WHEN 'n' THEN 'nothing'
          WHEN 'i' THEN 'index ' || COALESCE((SELECT i.relname::text FROM pg_index x
            JOIN pg_class i ON i.oid = x.indexrelid WHERE x.indrelid = c.oid AND x.indisreplident), '')
-         ELSE '' END
+         ELSE '' END,
+       COALESCE(pg_get_partkeydef(c.oid), ''),
+       COALESCE((SELECT pc.relname::text FROM pg_inherits h JOIN pg_class pc ON pc.oid = h.inhparent
+                 WHERE h.inhrelid = c.oid AND c.relispartition), ''),
+       CASE WHEN c.relispartition THEN pg_get_expr(c.relpartbound, c.oid) ELSE '' END
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' ORDER BY c.relname`, name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'p') ORDER BY c.relname`, name, func(rows *sql.Rows) error {
 		t := &schemycro.Table{}
 		var parameters string
-		if err := rows.Scan(&t.Name, &t.Unlogged, &parameters, &t.ReplicaIdentity); err != nil {
+		if err := rows.Scan(&t.Name, &t.Unlogged, &parameters, &t.ReplicaIdentity, &t.PartitionBy, &t.PartitionOf, &t.PartitionBound); err != nil {
 			return err
 		}
 		if parameters != "" {
@@ -248,7 +252,7 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_type t ON t.oid = a.atttypid
 LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 LEFT JOIN pg_collation co ON co.oid = a.attcollation
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`, name, func(rows *sql.Rows) error {
 		var table, generated, identity, parameters string
 		c := &schemycro.Column{}
@@ -285,7 +289,7 @@ JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
 JOIN pg_depend dp ON dp.classid = 'pg_attrdef'::regclass AND dp.objid = d.oid
   AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = d.adrelid AND dp.refobjsubid > 0
 JOIN pg_attribute r ON r.attrelid = d.adrelid AND r.attnum = dp.refobjsubid
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND a.attgenerated <> ''
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'p') AND a.attgenerated <> ''
 ORDER BY c.relname, a.attname, r.attname`, name, func(rows *sql.Rows) error {
 		var table, column, uses string
 		if err := rows.Scan(&table, &column, &uses); err != nil {
@@ -302,20 +306,22 @@ ORDER BY c.relname, a.attname, r.attname`, name, func(rows *sql.Rows) error {
 	// NOT NULL constraints (contype n) are read as attnotnull.
 	err = scan(ctx, q, `
 SELECT c.relname, con.conname, con.contype::text, pg_get_constraintdef(con.oid), COALESCE(r.relname, ''),
-       CASE WHEN con.contype IN ('p', 'u') THEN pg_get_indexdef(con.conindid) ELSE '' END, quote_ident(n.nspname)
+       CASE WHEN con.contype IN ('p', 'u') THEN pg_get_indexdef(con.conindid) ELSE '' END, quote_ident(n.nspname),
+       con.conparentid <> 0 OR con.coninhcount > 0
 FROM pg_constraint con
 JOIN pg_class c ON c.oid = con.conrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_class r ON r.oid = con.confrelid
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND con.contype IN ('p', 'u', 'c', 'f', 'x')
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'p') AND con.contype IN ('p', 'u', 'c', 'f', 'x')
+  -- The foreign keys PostgreSQL adds to a table for each partition of the table it references.
+  AND NOT EXISTS (SELECT 1 FROM pg_constraint pc WHERE pc.oid = con.conparentid AND pc.conrelid = con.conrelid)
 ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 		var table, kind, qualifier string
 		k := &schemycro.Constraint{}
-		if err := rows.Scan(&table, &k.Name, &kind, &k.Def, &k.References, &k.Index, &qualifier); err != nil {
+		if err := rows.Scan(&table, &k.Name, &kind, &k.Def, &k.References, &k.Index, &qualifier, &k.Inherited); err != nil {
 			return err
 		}
-		// pg_get_indexdef qualifies the table whatever the search path.
-		k.Index = strings.Replace(k.Index, " ON "+qualifier+".", " ON ", 1)
+		k.Index = indexDef(k.Index, qualifier)
 		switch kind {
 		case "p":
 			k.Kind = schemycro.PrimaryKey
@@ -340,22 +346,22 @@ ORDER BY c.relname, con.conname`, name, func(rows *sql.Rows) error {
 	}
 
 	err = scan(ctx, q, `
-SELECT t.relname, i.relname, x.indisunique, pg_get_indexdef(x.indexrelid), quote_ident(n.nspname), NOT x.indisvalid
+SELECT t.relname, i.relname, x.indisunique, pg_get_indexdef(x.indexrelid), quote_ident(n.nspname), NOT x.indisvalid,
+       EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = x.indexrelid)
 FROM pg_index x
 JOIN pg_class i ON i.oid = x.indexrelid
 JOIN pg_class t ON t.oid = x.indrelid
 JOIN pg_namespace n ON n.oid = t.relnamespace
-WHERE n.nspname = $1 AND `+own("t")+` AND t.relkind IN ('r', 'm') AND NOT EXISTS (
+WHERE n.nspname = $1 AND `+own("t")+` AND t.relkind IN ('r', 'm', 'p') AND NOT EXISTS (
   SELECT 1 FROM pg_constraint con
   WHERE con.conindid = x.indexrelid AND con.conrelid = x.indrelid AND con.contype IN ('p', 'u', 'x'))
 ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 		var table, qualifier string
 		ix := &schemycro.Index{}
-		if err := rows.Scan(&table, &ix.Name, &ix.Unique, &ix.Def, &qualifier, &ix.Invalid); err != nil {
+		if err := rows.Scan(&table, &ix.Name, &ix.Unique, &ix.Def, &qualifier, &ix.Invalid, &ix.Inherited); err != nil {
 			return err
 		}
-		// pg_get_indexdef qualifies the table whatever the search path.
-		ix.Def = strings.Replace(ix.Def, " ON "+qualifier+".", " ON ", 1)
+		ix.Def = indexDef(ix.Def, qualifier)
 		if t := tables[table]; t != nil {
 			t.Indexes = append(t.Indexes, ix)
 		} else {
@@ -510,6 +516,15 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 	return err
 }
 
+// indexDef returns the CREATE INDEX statement def, as pg_get_indexdef writes it, without the
+// schema qualifier that it puts on the table whatever the search path, and without ONLY, which
+// it writes for the index of a partitioned table and which would leave its partitions without
+// the index.
+func indexDef(def, qualifier string) string {
+	def = strings.Replace(def, " ON ONLY ", " ON ", 1)
+	return strings.Replace(def, " ON "+qualifier+".", " ON ", 1)
+}
+
 // own returns the SQL condition that the relation of pg_class aliased alias is not a member of
 // an extension: the extension creates it, so the dialect neither reads nor refuses it.
 func own(alias string) string {
@@ -518,17 +533,40 @@ func own(alias string) string {
 }
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
-// the library does not handle, other than the members of an extension: partitioned and foreign
-// tables, the members of an operator family that belong to none of its classes, text search
-// parsers and templates, and tables with inheritance.
+// the library does not handle, other than the members of an extension: foreign tables, the
+// members of an operator family that belong to none of its classes, text search parsers and
+// templates, tables with inheritance other than partitions, partitions of a table of another
+// schema, and columns of a partition whose default or generation expression, NOT NULL, storage,
+// compression, statistics target or options are not those of its partitioned table.
 func unsupported(ctx context.Context, q querier, name string) error {
 	var found *schemycro.UnsupportedError
+	// parts is materialized so that pg_get_expr reads only the defaults of the schema's
+	// partitions: evaluated before the schema is filtered, it can read those of an object that
+	// another session is dropping, and fail.
 	err := scan(ctx, q, `
+WITH parts AS MATERIALIZED (
+  SELECT c.relname || '.' || a.attname AS object, a.attrelid, a.attnum, pa.attrelid AS parent, pa.attnum AS parentnum,
+         a.attnotnull <> pa.attnotnull OR a.attstorage <> pa.attstorage
+         OR a.attcompression <> pa.attcompression OR a.attstattarget IS DISTINCT FROM pa.attstattarget
+         OR a.attoptions IS DISTINCT FROM pa.attoptions AS differs
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_inherits h ON h.inhrelid = c.oid
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+  JOIN pg_attribute pa ON pa.attrelid = h.inhparent AND pa.attname = a.attname
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relispartition)
 SELECT kind, object FROM (
-  SELECT CASE c.relkind WHEN 'p' THEN 'partitioned table' ELSE 'foreign table' END AS kind,
-         c.relname::text AS object
+  SELECT 'foreign table' AS kind, c.relname::text AS object
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('p', 'f')
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'f'
+  UNION ALL
+  SELECT 'partition of a table of another schema', c.relname::text
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_inherits h ON h.inhrelid = c.oid
+  JOIN pg_class pc ON pc.oid = h.inhparent
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relispartition AND pc.relnamespace <> c.relnamespace
+  UNION ALL
+  SELECT 'partition column', object FROM parts
+  WHERE differs
+    OR (SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d WHERE d.adrelid = parts.attrelid AND d.adnum = parts.attnum)
+      IS DISTINCT FROM (SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d WHERE d.adrelid = parts.parent AND d.adnum = parts.parentnum)
   UNION ALL
   SELECT 'operator family member', o.opfname::text
   FROM pg_opfamily o JOIN pg_namespace n ON n.oid = o.opfnamespace
@@ -556,9 +594,10 @@ SELECT kind, object FROM (
   SELECT k.kind, c.relname::text
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
   LATERAL (VALUES
-    ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid))
+    ('table inheritance', EXISTS (SELECT 1 FROM pg_inherits i
+      WHERE i.inhrelid = c.oid AND NOT c.relispartition OR i.inhparent = c.oid AND c.relkind <> 'p'))
   ) AS k(kind, found)
-  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' AND k.found
+  WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'p') AND k.found
 ) o ORDER BY kind, object LIMIT 1`, name, func(rows *sql.Rows) error {
 		found = &schemycro.UnsupportedError{}
 		return rows.Scan(&found.Kind, &found.Name)

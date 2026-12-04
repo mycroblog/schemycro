@@ -1,0 +1,16 @@
+add check
+add column
+add index
+add table
+attach partition
+change column type
+change comment
+change domain type
+change function
+change generated column
+change policy
+change row-level security
+change trigger
+detach partition
+drop table
+set column not null

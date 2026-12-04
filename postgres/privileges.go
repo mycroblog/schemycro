@@ -30,14 +30,14 @@ func inspectPrivileges(ctx context.Context, q querier, s *schemycro.Schema) erro
 	}
 	return scan(ctx, q, `
 WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1), x AS (
-  SELECT CASE c.relkind WHEN 'r' THEN 'table ' WHEN 'v' THEN 'view ' WHEN 'm' THEN 'materialized view '
+  SELECT CASE c.relkind WHEN 'r' THEN 'table ' WHEN 'p' THEN 'table ' WHEN 'v' THEN 'view ' WHEN 'm' THEN 'materialized view '
            ELSE 'sequence ' END || c.relname || CASE c.relkind WHEN 'S' THEN '()' ELSE '' END AS key,
          c.relacl AS acl, c.relowner AS owner, CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END::"char" AS kind
-  FROM pg_class c WHERE c.relnamespace IN (SELECT oid FROM ns) AND c.relkind IN ('r', 'v', 'm', 'S')
+  FROM pg_class c WHERE c.relnamespace IN (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
   UNION ALL
   SELECT 'column ' || c.relname || '.' || a.attname, a.attacl, c.relowner, NULL
   FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-  WHERE c.relnamespace IN (SELECT oid FROM ns) AND c.relkind IN ('r', 'v', 'm')
+  WHERE c.relnamespace IN (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v', 'm')
   UNION ALL
   SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ')', p.proacl, p.proowner, 'f'
   FROM pg_proc p WHERE p.pronamespace IN (SELECT oid FROM ns)
