@@ -1293,3 +1293,94 @@ func TestOnlineApplyFailsOnALock(t *testing.T) {
 		t.Errorf("a failed apply changed the schema: %v", diff)
 	}
 }
+
+func TestOnlinePlanBuildsIndexesAfterTheCommit(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (id integer PRIMARY KEY, a integer, b integer); CREATE INDEX t_b ON t (b)`)
+	d := postgres.New(name, postgres.Online(time.Second))
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id integer PRIMARY KEY, a integer UNIQUE, b integer);
+CREATE INDEX t_a ON t (a); CREATE TABLE u (id integer PRIMARY KEY, x integer); CREATE INDEX u_x ON u (x)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := strings.Join(p.Statements, ";\n")
+	for _, s := range []string{"t_a", "t_b", "t_a_key"} {
+		if strings.Contains(tx, s) {
+			t.Errorf("the transaction touches %s:\n%s", s, tx)
+		}
+	}
+	if !strings.Contains(tx, "CREATE INDEX u_x") {
+		t.Errorf("the index of the new table u is not built in the transaction:\n%s", tx)
+	}
+	want := []string{
+		`DROP INDEX CONCURRENTLY IF EXISTS "t_b"`,
+		"CREATE INDEX CONCURRENTLY t_a ON t USING btree (a)",
+		"CREATE UNIQUE INDEX CONCURRENTLY t_a_key ON t USING btree (a)",
+		"ALTER TABLE \"t\"\n  ADD CONSTRAINT \"t_a_key\" UNIQUE USING INDEX \"t_a_key\"",
+	}
+	if !slices.Equal(p.AfterCommit, want) {
+		t.Errorf("after the commit:\n%q\nwant\n%q", p.AfterCommit, want)
+	}
+}
+
+func TestInvalidIndexIsBuiltAgain(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (a integer); INSERT INTO t VALUES (1), (1)`)
+	if _, err := c.ExecContext(ctx, "CREATE UNIQUE INDEX CONCURRENTLY t_a ON "+name+".t (a)"); err == nil {
+		t.Fatal("the unique index was built on duplicate values")
+	}
+	exec(t, c, "DELETE FROM "+name+".t WHERE ctid = (SELECT min(ctid) FROM "+name+".t)")
+	for _, online := range []bool{false, true} {
+		var opts []postgres.Option
+		if online {
+			opts = append(opts, postgres.Online(time.Second))
+		}
+		d := postgres.New(name, opts...)
+		des, err := d.Desired(ctx, c, `CREATE TABLE t (a integer); CREATE UNIQUE INDEX t_a ON t (a)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur, err := d.Inspect(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !online {
+			if i := cur.Table("t").Index("t_a"); i == nil || !i.Invalid {
+				t.Fatalf("t_a = %+v, want an invalid index", i)
+			}
+			// Leave the index invalid for the online run: the plan is checked, not applied.
+			p, err := d.Plan(cur, des)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(p.Changes, func(ch schemycro.Change) bool { return ch.Kind == schemycro.ChangeUniqueIndex }) {
+				t.Errorf("changes %v, want the invalid index built again", p.Changes)
+			}
+			continue
+		}
+		p, err := d.Plan(cur, des)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Apply(ctx, c, p); err != nil {
+			t.Fatal(err)
+		}
+		after, err := d.Inspect(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := d.Diff(after, des); len(diff) > 0 {
+			t.Errorf("did not converge: %v", diff)
+		}
+	}
+}

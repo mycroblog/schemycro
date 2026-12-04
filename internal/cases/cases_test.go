@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
@@ -204,6 +205,9 @@ func (c testCase) run(t *testing.T, db databases) {
 		t.Fatalf("plan: %v", err)
 	}
 	t.Logf("plan:\n%s", strings.Join(p.Statements, ";\n"))
+	if len(p.AfterCommit) > 0 {
+		t.Logf("after the commit:\n%s", strings.Join(p.AfterCommit, ";\n"))
+	}
 	var kinds []schemycro.ChangeKind
 	for _, ch := range p.Changes {
 		if !slices.Contains(kinds, ch.Kind) {
@@ -278,6 +282,18 @@ func TestSQLite(t *testing.T) {
 func TestPostgres(t *testing.T) {
 	cases := load(t, "postgres")
 	coverage(t, cases, without(allKinds, sqliteOnly))
+	runPostgres(t, cases)
+}
+
+// TestPostgresOnline runs the cases with online plans (see postgres.Online).
+func TestPostgresOnline(t *testing.T) {
+	runPostgres(t, load(t, "postgres"), postgres.Online(time.Minute))
+}
+
+// runPostgres runs cases on the database of SCHEMYCRO_PG_URL, with the target's dialect made
+// with opts.
+func runPostgres(t *testing.T, cases []testCase, opts ...postgres.Option) {
+	t.Helper()
 	url := os.Getenv("SCHEMYCRO_PG_URL")
 	if url == "" {
 		t.Skip("SCHEMYCRO_PG_URL is not set")
@@ -316,7 +332,7 @@ func TestPostgres(t *testing.T) {
 			target, fresh := conn(), conn()
 			targetSchema, freshSchema := schema(target, c.from+"\n"+c.rows), schema(fresh, c.to)
 			c.run(t, databases{
-				d:            postgres.New(targetSchema),
+				d:            postgres.New(targetSchema, opts...),
 				freshDialect: postgres.New(freshSchema),
 				target:       target, fresh: fresh, dev: conn(),
 			})

@@ -75,7 +75,14 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	pc, pd := withStandIns(cur, in), withStandIns(des, in)
+	var goneColls []string
+	for _, c := range changes {
+		if c.Kind == schemycro.DropCollation {
+			goneColls = append(goneColls, c.Table)
+		}
+	}
 	p := planner{
+		online: d.online, goneColls: append(goneColls, slices.Collect(maps.Values(renamed))...),
 		cur: pc, des: pd, changes: schemycro.Diff(pc, pd),
 		standIns: in, inPlace: alterTextSearch(cur, des), pseudo: map[string]*schemycro.Function{},
 	}
@@ -91,6 +98,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	p.tables()
 	p.foreignKeys()
 	var dropIdx, dropTables, addIdx []string
+	after := afterCommit{indexes: map[string]bool{}, constraints: map[string]bool{}}
 	for _, dt := range des.Tables {
 		ct := cur.Table(dt.Name)
 		if ct == nil {
@@ -98,7 +106,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 		for _, i := range ct.Indexes {
 			di := dt.Index(i.Name)
-			if di == nil || di.Def != i.Def || di.Unique != i.Unique {
+			if di == nil || di.Def != i.Def || di.Unique != i.Unique || i.Invalid {
 				continue // the diff drops or changes it
 			}
 			// An index that a table rebuild drops, or that calls a function that changes.
@@ -115,7 +123,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 		for _, i := range cm.Indexes {
 			di := m.Index(i.Name)
-			if di != nil && di.Def == i.Def && di.Unique == i.Unique &&
+			if di != nil && di.Def == i.Def && di.Unique == i.Unique && !i.Invalid &&
 				(p.calls(i.DependsOn, p.goneFns) || p.calls(i.DependsOn, p.replacedFns)) {
 				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
 				addIdx = append(addIdx, di.Def)
@@ -132,6 +140,23 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 				dt = &schemycro.Table{Name: m.Name, Indexes: m.Indexes}
 			}
 		}
+		late := p.concurrently(c.Table, c.Object)
+		drop := func() {
+			if late {
+				after.dropIdx = append(after.dropIdx, "DROP INDEX CONCURRENTLY IF EXISTS "+quoteIdent(c.Object))
+				after.indexes[c.Object] = true
+			} else {
+				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(c.Object))
+			}
+		}
+		add := func() {
+			if late {
+				after.addIdx = append(after.addIdx, concurrently(dt.Index(c.Object).Def))
+				after.indexes[c.Object] = true
+			} else {
+				addIdx = append(addIdx, dt.Index(c.Object).Def)
+			}
+		}
 		switch c.Kind {
 		case schemycro.DropTable:
 			dropTables = append(dropTables, c.Table)
@@ -140,14 +165,15 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 				addIdx = append(addIdx, i.Def)
 			}
 		case schemycro.DropIndex:
-			dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(c.Object))
+			drop()
 		case schemycro.ChangeIndex, schemycro.ChangeUniqueIndex:
-			dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(c.Object))
-			addIdx = append(addIdx, dt.Index(c.Object).Def)
+			drop()
+			add()
 		case schemycro.AddIndex, schemycro.AddUniqueIndex:
-			addIdx = append(addIdx, dt.Index(c.Object).Def)
+			add()
 		}
 	}
+	p.lateConstraints(&after)
 	dropViews, createViews := p.views()
 	dropTriggers, createTriggers := p.triggers()
 	dropStatistics, createStatistics := p.statistics()
@@ -195,13 +221,140 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, createTriggers...)
 	stmts = append(stmts, createRules...)
 	stmts = append(stmts, createPolicies...)
-	stmts = append(stmts, comments(cur, des, in.drop, stmts)...)
+	// The comments see the indexes dropped after the commit as dropped.
+	var dropped []string
+	for _, s := range after.dropIdx {
+		dropped = append(dropped, strings.Replace(s, " CONCURRENTLY IF EXISTS", "", 1))
+	}
+	stmts = append(stmts, comments(cur, des, in.drop, slices.Concat(stmts, dropped))...)
 	stmts = append(stmts, privileges(cur, des, in.drop, stmts)...)
 	stmts = append(stmts, lastColls...)
-	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
+	// The comments of what comes after the commit come after it too.
+	var inTx, comments []string
+	for _, s := range stmts {
+		if after.comments(s) {
+			comments = append(comments, s)
+		} else {
+			inTx = append(inTx, s)
+		}
+	}
+	return &schemycro.Plan{
+		Changes: changes, Statements: inTx,
+		AfterCommit: slices.Concat(after.dropIdx, after.addIdx, after.addCons, comments),
+	}, nil
+}
+
+// afterCommit holds the statements of an online plan that run after its transaction: the
+// indexes dropped and built concurrently, and the primary keys and unique constraints added
+// with the indexes built for them; and the names of those indexes, and of those constraints
+// by table and name, whose comments wait for them.
+type afterCommit struct {
+	dropIdx, addIdx, addCons []string
+	indexes, constraints     map[string]bool
+}
+
+// comments reports whether the statement s sets the comment of an index or a constraint that
+// a holds.
+func (a *afterCommit) comments(s string) bool {
+	for name := range a.indexes {
+		if strings.HasPrefix(s, "COMMENT ON INDEX "+quoteIdent(name)+" IS ") {
+			return true
+		}
+	}
+	for key := range a.constraints {
+		table, name, _ := strings.Cut(key, ".")
+		if strings.HasPrefix(s, "COMMENT ON CONSTRAINT "+quoteIdent(name)+" ON "+quoteIdent(table)+" IS ") {
+			return true
+		}
+	}
+	return false
+}
+
+// concurrently reports whether an online plan drops and builds the index named name of the
+// table or materialized view on, or the index of its constraint named name, after its
+// transaction: on stays, its replica identity does not use the
+// index, no foreign key that the plan adds references on, as it needs the index in the
+// transaction, and the current index uses no function or collation that the transaction drops.
+func (p *planner) concurrently(on, name string) bool {
+	if !p.online || p.goneViews[on] {
+		return false
+	}
+	ct, dt := p.cur.Table(on), p.des.Table(on)
+	var ci *schemycro.Index
+	switch {
+	case ct != nil && dt != nil:
+		ci = ct.Index(name)
+	case p.cur.MaterializedView(on) != nil && p.des.MaterializedView(on) != nil:
+		ci = p.cur.MaterializedView(on).Index(name)
+	default:
+		return false
+	}
+	if ci != nil && (p.calls(ci.DependsOn, p.goneFns) || slices.ContainsFunc(p.goneColls, func(c string) bool {
+		return strings.Contains(ci.Def, "COLLATE "+c) || strings.Contains(ci.Def, "COLLATE "+quoteIdent(c))
+	})) {
+		return false
+	}
+	if ct == nil {
+		return true
+	}
+	if ct.ReplicaIdentity == "index "+name || dt.ReplicaIdentity == "index "+name {
+		return false
+	}
+	for _, t := range p.des.Tables {
+		for _, k := range t.Constraints {
+			if k.Kind == schemycro.ForeignKey && k.References == on && slices.Contains(p.addFK[t.Name], addConstraint(k)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// lateConstraints moves, in an online plan, the primary keys and unique constraints that the
+// plan adds to a table that stays out of its ALTER TABLE (see concurrently): their index is
+// built concurrently after the transaction, and the constraint added with USING INDEX.
+// Temporal ones (WITHOUT OVERLAPS) stay, as USING INDEX takes only a B-tree index.
+func (p *planner) lateConstraints(a *afterCommit) {
+	for _, dt := range p.des.Tables {
+		for _, k := range dt.Constraints {
+			if k.Kind != schemycro.PrimaryKey && k.Kind != schemycro.Unique || k.Index == "" ||
+				strings.Contains(k.Def, "WITHOUT OVERLAPS") || !p.concurrently(dt.Name, k.Name) {
+				continue
+			}
+			i := slices.Index(p.alter[dt.Name], addConstraint(k))
+			if i < 0 {
+				continue
+			}
+			p.alter[dt.Name] = slices.Delete(p.alter[dt.Name], i, i+1)
+			a.addIdx = append(a.addIdx, concurrently(k.Index))
+			kind := "UNIQUE"
+			if k.Kind == schemycro.PrimaryKey {
+				kind = "PRIMARY KEY"
+			}
+			stmt := alterStmt(dt.Name, []string{"ADD CONSTRAINT " + quoteIdent(k.Name) + " " + kind + " USING INDEX " + quoteIdent(k.Name)})
+			for _, d := range []string{" DEFERRABLE INITIALLY DEFERRED", " DEFERRABLE"} {
+				if strings.HasSuffix(k.Def, d) {
+					stmt += d
+					break
+				}
+			}
+			a.addCons = append(a.addCons, stmt)
+			a.constraints[dt.Name+"."+k.Name] = true
+		}
+	}
+}
+
+// concurrently turns the CREATE INDEX statement def into one that builds the index without
+// blocking writes to its table.
+func concurrently(def string) string {
+	return strings.Replace(def, " INDEX ", " INDEX CONCURRENTLY ", 1)
 }
 
 type planner struct {
+	// online reports whether the plan is online (see Online), and goneColls are the collations
+	// the plan drops, under their temporary names for those it creates again.
+	online        bool
+	goneColls     []string
 	cur, des      *schemycro.Schema
 	changes       []schemycro.Change
 	dropFK, addFK map[string][]string

@@ -545,6 +545,10 @@ type Constraint struct {
 	Def string
 	// References is the table a foreign key references, or empty.
 	References string
+	// Index is, on PostgreSQL, the CREATE INDEX statement of the index a primary key or a unique
+	// constraint uses, written as Index.Def; empty for other constraints. Diff ignores it, as
+	// Def determines it.
+	Index string
 	// DependsOn lists, on PostgreSQL, the signatures of the schema's functions that a check
 	// calls. Diff ignores it.
 	DependsOn []string
@@ -568,6 +572,10 @@ type Index struct {
 	// Def is the canonical CREATE INDEX statement: pg_get_indexdef with the schema
 	// qualification removed on PostgreSQL, the normalized stored statement on SQLite.
 	Def string
+	// Invalid reports, on PostgreSQL, that the index is not valid (indisvalid), as a failed
+	// CREATE INDEX CONCURRENTLY leaves it: Diff reports a change, so that the plan builds it
+	// again.
+	Invalid bool
 	// SQL is SQLite's CREATE INDEX statement as stored in sqlite_schema, used to create the
 	// index. It is empty on PostgreSQL.
 	SQL string

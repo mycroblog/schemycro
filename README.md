@@ -107,6 +107,15 @@ and writable while they run, as far as PostgreSQL allows:
   allow them in a transaction. If one fails, `Apply` stops: what ran stays. Inspecting and planning again brings
   the database the rest of the way.
 
+What an online plan does differently:
+
+- **Indexes** of tables and materialized views that stay are built with `CREATE INDEX CONCURRENTLY` and dropped with
+  `DROP INDEX CONCURRENTLY` after the commit. A primary key or unique constraint added to such a table gets its index
+  built that way, then is added with `USING INDEX`. An index stays in the transaction when a foreign key the plan
+  adds needs it, when it is the table's replica identity, when it uses a function or collation the plan drops, and
+  for a temporal constraint (`WITHOUT OVERLAPS`). A changed index is missing between its drop and its build.
+- An index that a failed concurrent build left invalid is built again by the next plan.
+
 `Apply` gives the connection back its own `search_path` and `lock_timeout`.
 
 ### What is changed in place, and what is created again
