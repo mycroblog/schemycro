@@ -731,7 +731,7 @@ type Function struct {
 	// aggregate, the CREATE OR REPLACE AGGREGATE statement built from its definition.
 	Def string
 	// Returns is the function's result type, followed for an aggregate by "aggregate" and its
-	// kind, and Params its parameters with their names, modes and defaults, as PostgreSQL writes
+	// kind and for a window function by "window", and Params its parameters with their names, modes and defaults, as PostgreSQL writes
 	// them. They tell whether CREATE OR REPLACE can change the function. Diff ignores them, as Def holds them.
 	Returns string
 	Params  string

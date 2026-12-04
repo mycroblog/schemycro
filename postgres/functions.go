@@ -15,12 +15,12 @@ import (
 // they read and call, what calls them, and what Restore needs. The members of an extension, and
 // the functions PostgreSQL creates with a type (the constructors of a range type), and the
 // canonical functions of range types and the support functions of base types, which RangeType
-// and BaseType hold, are left out;
-// a window function is refused. An aggregate is read as a function (see inspectAggregates).
+// and BaseType hold, are left out. An aggregate is read as a function (see inspectAggregates),
+// and so is a window function.
 func inspectFunctions(ctx context.Context, q querier, s *schemycro.Schema) error {
 	err := scan(ctx, q, `
 SELECT p.proname, oidvectortypes(p.proargtypes), p.prokind::text, quote_ident(n.nspname),
-       CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) ELSE '' END,
+       CASE WHEN p.prokind IN ('f', 'p', 'w') THEN pg_get_functiondef(p.oid) ELSE '' END,
        COALESCE(pg_get_function_result(p.oid), ''), pg_get_function_arguments(p.oid)
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = $1 AND NOT EXISTS (
@@ -34,7 +34,8 @@ ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 			return err
 		}
 		if kind == "w" {
-			return &schemycro.UnsupportedError{Kind: "window function", Name: f.Signature()}
+			// CREATE OR REPLACE cannot make a window function an ordinary one, or the reverse.
+			f.Returns += " window"
 		}
 		f.Procedure = kind == "p"
 		// pg_get_functiondef qualifies the name whatever the search path.
