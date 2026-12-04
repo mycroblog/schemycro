@@ -14,8 +14,14 @@ import (
 type Plan struct {
 	// Changes are the changes the plan makes, as Diff lists them.
 	Changes []Change
-	// Statements are the statements that make the changes, in the order they run.
+	// Statements are the statements that make the changes, in the order they run, in one
+	// transaction.
 	Statements []string
+	// AfterCommit are, in an online plan of PostgreSQL, the statements that run one by one after
+	// the transaction of Statements commits, in order, such as CREATE INDEX CONCURRENTLY, which
+	// cannot run in a transaction. Other plans have none. A plan with neither Statements nor
+	// AfterCommit changes nothing.
+	AfterCommit []string
 }
 
 // Dialect is what each database supplies. The packages sqlite and postgres implement it, and
@@ -33,7 +39,8 @@ type Dialect interface {
 	// them.
 	Plan(current, desired *Schema) (*Plan, error)
 	// Apply runs the statements of p on conn in one transaction, which it rolls back if any
-	// statement fails.
+	// statement fails; then, once it commits, those of p.AfterCommit, one by one, stopping at
+	// the first that fails.
 	Apply(ctx context.Context, conn *sql.Conn, p *Plan) error
 	// Sealed does nothing. Its argument, which no other module can name, keeps Dialect from
 	// being implemented outside this one.

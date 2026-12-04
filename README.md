@@ -82,7 +82,8 @@ If the schema or the database holds something schemycro does not handle (see [Li
 
 ### What `Apply` guarantees
 
-- **One transaction.** If a statement fails, the whole plan rolls back and the database is as it was.
+- **One transaction.** If a statement fails, the whole plan rolls back and the database is as it was. Online plans
+  are the exception (see below).
 - **Rows are kept.** On PostgreSQL, tables are altered in place and type changes cast the values (`USING`). On SQLite,
   a change that `ALTER TABLE` cannot make rebuilds the table the way
   [SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter), copying its rows.
@@ -94,6 +95,19 @@ If the schema or the database holds something schemycro does not handle (see [Li
 On SQLite, `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off around the
 transaction (SQLite requires this to rebuild tables) and turns it back on. Before committing, it runs
 `PRAGMA foreign_key_check` and rolls back if the plan added violations.
+
+### Online plans (PostgreSQL)
+
+`postgres.New(schema, postgres.Online(lockTimeout))` makes online plans, which keep the tables they change readable
+and writable while they run, as far as PostgreSQL allows:
+
+- Every statement fails, rather than waits, when it cannot take a lock within `lockTimeout`, so that it does not
+  block the queries queued behind it. Run `Apply` again later.
+- Some statements run after the transaction commits, one by one (`Plan.AfterCommit`), because PostgreSQL does not
+  allow them in a transaction. If one fails, `Apply` stops: what ran stays. Inspecting and planning again brings
+  the database the rest of the way.
+
+`Apply` gives the connection back its own `search_path` and `lock_timeout`.
 
 ### What is changed in place, and what is created again
 

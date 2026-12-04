@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
@@ -1192,5 +1193,103 @@ CREATE VIEW v AS SELECT a FROM e`)
 	var n int
 	if err := c.QueryRowContext(ctx, "SELECT count(*) FROM "+name+".e").Scan(&n); err != nil {
 		t.Errorf("the extension's table: %v", err)
+	}
+}
+
+func TestOnlineApplyStopsAfterCommit(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (id integer PRIMARY KEY)`)
+	d := postgres.New(name, postgres.Online(time.Second))
+	exec(t, c, "SET lock_timeout = 1234")
+	var path string
+	if err := c.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	p := &schemycro.Plan{
+		Statements:  []string{"ALTER TABLE t ADD COLUMN a integer"},
+		AfterCommit: []string{"CREATE INDEX CONCURRENTLY t_b ON t (b)", "CREATE INDEX CONCURRENTLY t_a ON t (a)"},
+	}
+	kept := func() {
+		t.Helper()
+		var after, timeout string
+		if err := c.QueryRowContext(ctx, "SELECT current_setting('search_path'), current_setting('lock_timeout')").Scan(&after, &timeout); err != nil {
+			t.Fatal(err)
+		}
+		if after != path || timeout != "1234ms" {
+			t.Errorf("settings after Apply: search_path %q, lock_timeout %q; want %q, 1234ms", after, timeout, path)
+		}
+	}
+	if err := d.Apply(ctx, c, p); err == nil || !strings.Contains(err.Error(), "t_b") {
+		t.Fatalf("Apply = %v, want the failure of t_b", err)
+	}
+	kept()
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tbl := cur.Table("t"); tbl.Column("a") == nil || tbl.Index("t_a") != nil {
+		t.Fatalf("after the failure: column a %v, index t_a %v; want the column and no index", tbl.Column("a"), tbl.Index("t_a"))
+	}
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id integer PRIMARY KEY, a integer); CREATE INDEX t_a ON t (a)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Apply(ctx, c, again); err != nil {
+		t.Fatal(err)
+	}
+	cur, err = d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := d.Diff(cur, des); len(diff) > 0 {
+		t.Errorf("did not converge: %v", diff)
+	}
+	if err := d.Apply(ctx, c, &schemycro.Plan{AfterCommit: []string{"DROP INDEX CONCURRENTLY t_a"}}); err != nil {
+		t.Fatal(err)
+	}
+	kept()
+}
+
+func TestOnlineApplyFailsOnALock(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (id integer PRIMARY KEY)`)
+	d := postgres.New(name, postgres.Online(100*time.Millisecond))
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id integer PRIMARY KEY, a integer)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(before, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := conn(t)
+	exec(t, holder, "BEGIN")
+	exec(t, holder, "LOCK TABLE "+name+".t IN ACCESS SHARE MODE")
+	t.Cleanup(func() { _, _ = holder.ExecContext(context.WithoutCancel(ctx), "ROLLBACK") })
+	start := time.Now()
+	err = d.Apply(ctx, c, p)
+	if err == nil || !strings.Contains(err.Error(), "55P03") {
+		t.Fatalf("Apply = %v, want lock_timeout (55P03)", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("Apply waited %v for the lock", took)
+	}
+	exec(t, holder, "ROLLBACK")
+	after, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := schemycro.Diff(before, after); len(diff) > 0 {
+		t.Errorf("a failed apply changed the schema: %v", diff)
 	}
 }
