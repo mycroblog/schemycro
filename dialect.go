@@ -22,6 +22,11 @@ type Plan struct {
 	// cannot run in a transaction. Other plans have none. A plan with neither Statements nor
 	// AfterCommit changes nothing.
 	AfterCommit []string
+	// Blocking lists, sorted, the tables and materialized views that stay and that the plan
+	// rewrites or reads in full while it holds a lock that blocks writes to them, or for a
+	// materialized view that it creates again, reads: for as long as that takes, on a large
+	// table. Destructive tells whether a change loses data; Blocking tells what a plan locks.
+	Blocking []string
 }
 
 // Dialect is what each database supplies. The packages sqlite and postgres implement it, and

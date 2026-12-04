@@ -4,6 +4,7 @@ package sqlite
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -50,6 +51,9 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	var dropIdx, dropTables, tables, addIdx []string
 	// The tables that are rebuilt or dropped.
 	replaced := map[string]bool{}
+	// blocking holds the tables that stay and that the plan rebuilds or reads in full: to
+	// rebuild them, to build an index, or to check the constraint of a column it adds.
+	blocking := map[string]bool{}
 	for _, name := range order {
 		cs := byTable[name]
 		ct, dt := cur.Table(name), des.Table(name)
@@ -66,7 +70,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			continue
 		}
 		if rebuild(cs, dt) {
-			replaced[name] = true
+			replaced[name], blocking[name] = true, true
 			stmts, err := rebuildTable(ct, dt)
 			if err != nil {
 				return nil, err
@@ -84,8 +88,13 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			case schemycro.ChangeIndex, schemycro.ChangeUniqueIndex:
 				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(c.Object))
 				addIdx = append(addIdx, dt.Index(c.Object).SQL)
+				blocking[name] = true
 			case schemycro.AddIndex, schemycro.AddUniqueIndex:
 				addIdx = append(addIdx, dt.Index(c.Object).SQL)
+				blocking[name] = true
+			case schemycro.AddCheck:
+				// ADD COLUMN checks the rows against a CHECK constraint of the new column.
+				blocking[name] = true
 			}
 		}
 		for _, col := range dt.Columns {
@@ -97,7 +106,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	dropViews, createViews := views(cur, des, gone, replaced)
 	dropTriggers, createTriggers := triggers(cur, des, replaced, gone)
 	stmts := slices.Concat(dropTriggers, dropViews, dropIdx, dropTables, tables, addIdx, createViews, createTriggers)
-	return &schemycro.Plan{Changes: changes, Statements: stmts}, nil
+	return &schemycro.Plan{Changes: changes, Statements: stmts, Blocking: slices.Sorted(maps.Keys(blocking))}, nil
 }
 
 // views returns the statements that drop and create views. gone holds the views that are
