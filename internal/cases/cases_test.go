@@ -2,8 +2,9 @@
 
 // Package cases_test runs the corpus of testdata on both dialects: one directory per case,
 // holding for each dialect it applies to <dialect>.from.sql, <dialect>.to.sql, optionally
-// <dialect>.rows.sql (rows inserted after from), and <dialect>.kinds (the kinds of change the
-// plan makes, one per line). For each, it applies from on an empty database, inserts the rows,
+// <dialect>.rows.sql (rows inserted after from), <dialect>.kinds (the kinds of change the
+// plan makes, one per line), and optionally postgres.since (the first major version of
+// PostgreSQL whose syntax the case uses; it is skipped on earlier ones). For each, it applies from on an empty database, inserts the rows,
 // plans and applies to, and checks that the catalog equals to applied from empty and that a
 // second diff is empty. It fails if a kind of change that a dialect produces appears in no case.
 //
@@ -21,6 +22,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,8 @@ type testCase struct {
 	from, to, rows   string
 	kinds            []schemycro.ChangeKind
 	fromFile, toFile string
+	// since is the first major version of PostgreSQL the case runs on, or 0.
+	since int
 }
 
 // load reads the cases of dialect.
@@ -172,6 +176,11 @@ func load(t *testing.T, dialect string) []testCase {
 		}
 		if len(c.kinds) == 0 {
 			t.Fatalf("%s: no %s.kinds", dir, dialect)
+		}
+		if since := strings.TrimSpace(read(path.Join(dir, dialect+".since"))); since != "" {
+			if c.since, err = strconv.Atoi(since); err != nil {
+				t.Fatalf("%s: %s.since: %v", dir, dialect, err)
+			}
 		}
 		out = append(out, c)
 	}
@@ -309,8 +318,15 @@ func runPostgres(t *testing.T, cases []testCase, opts ...postgres.Option) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
+	var version int
+	if err := pool.QueryRowContext(t.Context(), "SELECT current_setting('server_version_num')::integer").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if version < c.since*10000 {
+				t.Skipf("needs PostgreSQL %d", c.since)
+			}
 			t.Parallel()
 			conn := func() *sql.Conn {
 				conn, err := pool.Conn(t.Context())

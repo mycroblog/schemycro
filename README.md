@@ -313,13 +313,17 @@ promises: compare it, show it, but do not parse it.
 
 ### Database versions
 
-- **PostgreSQL 18** is the version every release is tested on (see [How it is tested](#how-it-is-tested)).
-- **Earlier PostgreSQL versions are not supported.** The library does not check the server's version, so it does
-  not refuse them. But nothing is tested on them. On 16 and earlier, `Inspect` fails, because it reads catalog
-  columns that PostgreSQL 17 added.
-- **A new major version of PostgreSQL** is not supported until a release says so: that release runs the checks on
-  it and follows what changed in its catalog. Until then, the library does not refuse it, but a new major version
-  may print definitions differently. A plan may then report changes on a database that did not change.
+- **PostgreSQL 17, 18 and 19** are tested on every pull request: the case corpus and the tests of the `postgres`
+  package run on each. The convergence check over the schema history of a real application, which every release
+  must pass, runs on 18. Features that PostgreSQL 17 lacks, such as virtual generated columns, `WITHOUT OVERLAPS`
+  and `NOT ENFORCED`, are tested on 18 and later.
+- **PostgreSQL 16 and earlier are not supported.** The library does not check the server's version, so it does not
+  refuse them, but `Inspect` fails on them, because it reads catalog columns that PostgreSQL 17 added.
+- **A new major version of PostgreSQL** is not supported until a release says so: that release tests it and follows
+  what changed in its catalog. Until then, the library does not refuse it, but a new major version may print
+  definitions differently, so a plan may report changes on a database that did not change. A minor release can
+  change what the catalog holds too: PostgreSQL 17.12, 18.7 and 19.0 added the internal column option
+  `pg_attver`, which schemycro 0.3 and later ignore.
 - **SQLite**: the tests run on the SQLite that `modernc.org/sqlite` bundles (3.54). `Inspect` needs 3.37 or later,
   which has `PRAGMA table_list`.
 

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 -- No comment changes, but the plan drops and creates again the objects that carry them: t.g
--- becomes stored, t_b and t_a change, tg fires after, p applies to all commands, st gains a kind,
+-- becomes generated, t_b and t_a change, tg fires after, p applies to all commands, st gains a kind,
 -- co changes its locale, === its function, cls its strategies, dict its template, pos its base
 -- type, so pair, of it, goes and comes, small its bound, and span its multirange name; bump
 -- returns bigint, so rt, which calls it, goes and comes; qty_max changes in place.

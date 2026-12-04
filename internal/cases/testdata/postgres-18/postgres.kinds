@@ -1,0 +1,4 @@
+add foreign key
+add unique constraint
+change column type
+change generated column
