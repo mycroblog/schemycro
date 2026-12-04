@@ -334,6 +334,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectEnums(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectBaseTypes(ctx, q, s); err != nil {
+		return nil, err
+	}
 	if err := inspectSequences(ctx, q, s); err != nil {
 		return nil, err
 	}
@@ -456,9 +459,8 @@ func own(alias string) string {
 
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: partitioned and foreign
-// tables, types of its own other than domains, composite, range and enum types
-// (base and shell types), the members of an operator
-// family that belong to none of its classes, text search parsers and templates, conversions;
+// tables, the members of an operator family that belong to none of its classes, text search
+// parsers and templates, conversions;
 // tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default.
 func unsupported(ctx context.Context, q querier, name string) error {
@@ -469,13 +471,6 @@ SELECT kind, object FROM (
          c.relname::text AS object
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('p', 'f')
-  UNION ALL
-  SELECT 'type', t.typname::text
-  FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-  WHERE n.nspname = $1 AND t.typrelid = 0 AND t.typtype NOT IN ('d', 'r', 'm', 'e')
-    AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
-    AND NOT EXISTS (
-      SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
   UNION ALL
   SELECT 'operator family member', o.opfname::text
   FROM pg_opfamily o JOIN pg_namespace n ON n.oid = o.opfnamespace

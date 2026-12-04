@@ -319,7 +319,6 @@ func TestRangeWithCanonicalFunctionUsedElsewhere(t *testing.T) {
 
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
-		{"type", "shell", "CREATE TYPE shell"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"window function", "rank1()", "CREATE FUNCTION rank1() RETURNS bigint LANGUAGE internal WINDOW AS 'window_row_number'"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
@@ -856,6 +855,77 @@ func TestRangeTypeChanges(t *testing.T) {
 	}
 }
 
+func TestBaseTypeRowsAreKept(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := func(storage string) string {
+		return `CREATE TYPE word;
+CREATE FUNCTION word_in(cstring) RETURNS word LANGUAGE internal IMMUTABLE STRICT AS 'textin';
+CREATE FUNCTION word_out(word) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'textout';
+CREATE TYPE word (INPUT = word_in, OUTPUT = word_out, LIKE = text` + storage + `);
+CREATE DOMAIN short AS word;
+CREATE TABLE t (w word, ws word[], s short)`
+	}
+	name := schema(t, c, ddl(""))
+	exec(t, c, "INSERT INTO "+name+".t VALUES ('a b', '{x,\"y z\"}', 'c')")
+	d := postgres.New(name)
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	des, err := d.Desired(ctx, conn(t), ddl(", STORAGE = main"))
+	if err != nil {
+		t.Fatalf("Desired: %v", err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	var row string
+	if err := c.QueryRowContext(ctx, "SELECT w::text || ' ' || ws::text || ' ' || s::text FROM "+name+".t").Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if want := `a b {x,"y z"} c`; row != want {
+		t.Errorf("the row is %s, want %s", row, want)
+	}
+	var storage string
+	if err := c.QueryRowContext(ctx, "SELECT attstorage::text FROM pg_attribute WHERE attrelid = '"+name+".t'::regclass AND attname = 'w'").Scan(&storage); err != nil {
+		t.Fatal(err)
+	}
+	if storage != "m" {
+		t.Errorf("the storage of w is %s, want m (main)", storage)
+	}
+}
+
+// TestBaseTypeChangesInPlace sets what ALTER TYPE can set, and creates the type again when a
+// support function changes.
+func TestBaseTypeChangesInPlace(t *testing.T) {
+	ddl := func(typmod, cost string) string {
+		return `CREATE TYPE tag;
+CREATE FUNCTION tag_in(cstring) RETURNS tag LANGUAGE internal IMMUTABLE STRICT` + cost + ` AS 'textin';
+CREATE FUNCTION tag_out(tag) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'textout';
+CREATE TYPE tag (INPUT = tag_in, OUTPUT = tag_out, LIKE = text` + typmod + `);
+CREATE TABLE t (g tag)`
+	}
+	both := ", TYPMOD_IN = varchartypmodin, TYPMOD_OUT = varchartypmodout"
+	for _, tc := range []struct{ from, to, want string }{
+		{ddl("", ""), ddl(", TYPMOD_IN = varchartypmodin", ""), `ALTER TYPE "tag" SET (TYPMOD_IN = varchartypmodin)`},
+		{ddl(both, ""), ddl(", TYPMOD_IN = varchartypmodin", ""), `ALTER TYPE "tag" SET (TYPMOD_OUT = NONE)`},
+	} {
+		p := converge(t, tc.from, tc.to, schemycro.ChangeBaseType)
+		if len(p.Statements) != 1 || p.Statements[0] != tc.want {
+			t.Errorf("plan:\n%s\nwant %s", strings.Join(p.Statements, ";\n"), tc.want)
+		}
+	}
+	p := converge(t, ddl("", ""), ddl("", " COST 2"), schemycro.ChangeBaseType)
+	if !slices.ContainsFunc(p.Statements, func(s string) bool { return strings.Contains(s, `DROP TYPE "tag" CASCADE`) }) {
+		t.Errorf("a change of a support function does not create the type again:\n%s", strings.Join(p.Statements, ";\n"))
+	}
+}
+
 func TestRangeTypeRowsAreKept(t *testing.T) {
 	ctx := t.Context()
 	c := conn(t)
@@ -947,6 +1017,11 @@ CREATE TEXT SEARCH CONFIGURATION cfg (PARSER = default);
 CREATE DOMAIN pos AS integer CONSTRAINT pos_check CHECK (VALUE > 0);
 CREATE TYPE pt AS (x integer, y integer);
 CREATE TYPE span AS RANGE (SUBTYPE = integer);
+CREATE TYPE word;
+CREATE FUNCTION word_in(cstring) RETURNS word LANGUAGE internal IMMUTABLE STRICT AS 'textin';
+CREATE FUNCTION word_out(word) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'textout';
+CREATE TYPE word (INPUT = word_in, OUTPUT = word_out, LIKE = text);
+CREATE TYPE shell;
 CREATE SEQUENCE seq;`
 	targets := map[string]string{
 		"table t": "TABLE t", "column t.a": "COLUMN t.a", "constraint t.t_b": "CONSTRAINT t_b ON t",
@@ -961,7 +1036,8 @@ CREATE SEQUENCE seq;`
 		"text search configuration cfg()":  "TEXT SEARCH CONFIGURATION cfg",
 		"domain pos()":                     "DOMAIN pos", "constraint pos.pos_check": "CONSTRAINT pos_check ON DOMAIN pos",
 		"type pt()": "TYPE pt", "column pt.x": "COLUMN pt.x", "range span()": "TYPE span",
-		"sequence seq()": "SEQUENCE seq",
+		"sequence seq()": "SEQUENCE seq", "base type word()": "TYPE word", "word_in(cstring)": "FUNCTION word_in(cstring)",
+		"base type shell()": "TYPE shell",
 	}
 	ctx := t.Context()
 	c := conn(t)

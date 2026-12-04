@@ -247,6 +247,32 @@ func TestDiffRangesWithCanonicalFunctions(t *testing.T) {
 	}
 }
 
+func TestDiffBaseTypes(t *testing.T) {
+	support := func(def string) []*schemycro.Function {
+		return []*schemycro.Function{{Name: "b_in", Args: "cstring", Def: def}}
+	}
+	current := &schemycro.Schema{BaseTypes: []*schemycro.BaseType{
+		{Name: "b", Def: "CREATE TYPE b (INPUT = b_in)", Support: support("CREATE FUNCTION b_in")},
+		{Name: "gone", Def: "CREATE TYPE gone"},
+		{Name: "same", Def: "CREATE TYPE same (INPUT = b_in)", Support: support("CREATE FUNCTION b_in")},
+	}}
+	desired := &schemycro.Schema{BaseTypes: []*schemycro.BaseType{
+		{Name: "b", Def: "CREATE TYPE b (INPUT = b_in)", Support: support("CREATE FUNCTION b_in COST 2")},
+		{Name: "new", Def: "CREATE TYPE new"},
+		{Name: "same", Def: "CREATE TYPE same (INPUT = b_in)", Support: support("CREATE FUNCTION b_in")},
+	}}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{
+		{Kind: schemycro.ChangeBaseType, Table: "b",
+			From: "CREATE FUNCTION b_in;\nCREATE TYPE b (INPUT = b_in)", To: "CREATE FUNCTION b_in COST 2;\nCREATE TYPE b (INPUT = b_in)"},
+		{Kind: schemycro.DropBaseType, Table: "gone", From: "CREATE TYPE gone"},
+		{Kind: schemycro.AddBaseType, Table: "new", To: "CREATE TYPE new"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+}
+
 func TestDiffFunctions(t *testing.T) {
 	def := func(sig, body string) string { return "CREATE OR REPLACE FUNCTION " + sig + " " + body }
 	current := &schemycro.Schema{Functions: []*schemycro.Function{
