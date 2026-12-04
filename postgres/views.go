@@ -141,6 +141,7 @@ func (p *planner) createObject(v *schemycro.View, f *schemycro.Function) []strin
 	}
 	if m := p.des.MaterializedView(v.Name); m != nil {
 		out := []string{createView("CREATE MATERIALIZED VIEW ", v) + "\nWITH DATA"}
+		out = append(out, materializedSettings(nil, m)...)
 		for _, i := range m.Indexes {
 			out = append(out, i.Def)
 		}

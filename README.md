@@ -68,7 +68,7 @@ If the schema or the database holds something schemycro does not handle (see [Li
 | Views and triggers | ✓ | ✓ |
 | `STRICT` and `WITHOUT ROWID` tables | ✓ | |
 | Exclusion constraints, table and column options, row-level security, policies, rules, extended statistics | | ✓ |
-| Materialized views | | ✓ |
+| Materialized views, with the storage, compression, statistics target and options of their columns | | ✓ |
 | Functions, procedures, aggregates and window functions | | ✓ |
 | Sequences (including `serial`) and identity columns | | ✓ |
 | Domains, composite types, range types, enum types, base types and shell types | | ✓ |
@@ -107,7 +107,7 @@ On PostgreSQL:
 | --- | --- | --- |
 | Column | Type, default, `NOT NULL`, collation, generation expression | When its generation changes in a way `SET EXPRESSION`/`DROP EXPRESSION` cannot express, or a generated column reads a column whose type changes |
 | View | `CREATE OR REPLACE VIEW`, when its columns stay (new ones go last) | Otherwise, or when what it reads is dropped or changes type |
-| Materialized view | | When it changes, or when the functions or views it uses change (so its rows are computed again) |
+| Materialized view | Settings of its columns | When it changes, or when the functions or views it uses change (so its rows are computed again) |
 | Function, procedure, aggregate | `CREATE OR REPLACE`, when its kind, result type and parameters stay | Otherwise, or when what it uses is dropped or changes type |
 | Trigger | Enabled state | When it changes, or when what it uses is dropped or changes type |
 | Policy | `ALTER POLICY` | When its command or kind changes, it loses `USING` or `WITH CHECK`, or what it uses is dropped or changes type |
@@ -178,7 +178,7 @@ the changes that lose data.
 | Foreign key | `AddForeignKey`, `DropForeignKey`, `ChangeForeignKey` |
 | Index | `AddIndex`, `AddUniqueIndex`, `DropIndex`, `ChangeIndex`, `ChangeUniqueIndex` |
 | View | `AddView`, `DropView`, `ChangeView` |
-| Materialized view | `AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView` |
+| Materialized view | `AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView`, `ChangeColumnOptions` |
 | Trigger | `AddTrigger`, `DropTrigger`, `ChangeTrigger`, `ChangeTriggerEnabled` |
 | Function, procedure, aggregate | `AddFunction`, `DropFunction`, `ChangeFunction` |
 | Extended statistics | `AddStatistics`, `DropStatistics`, `ChangeStatistics` |
@@ -209,9 +209,8 @@ and `ChangeEnum` (when a row holds a label that goes).
 ## Limits
 
 - **Unsupported objects are refused, not ignored.** On PostgreSQL these are partitioned, foreign and inheriting
-  tables; operator family members outside its classes; text search parsers and templates; and non-default column
-  settings (storage, compression, statistics target, options) on materialized views. On SQLite they are virtual
-  tables.
+  tables; operator family members outside its classes; and text search parsers and templates. On SQLite they are
+  virtual tables.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.
