@@ -69,7 +69,7 @@ If the schema or the database holds something schemycro does not handle (see [Li
 | `STRICT` and `WITHOUT ROWID` tables | ✓ | |
 | Exclusion constraints, table and column options, row-level security, policies, rules, extended statistics | | ✓ |
 | Materialized views | | ✓ |
-| Functions, procedures and aggregates | | ✓ |
+| Functions, procedures, aggregates and window functions | | ✓ |
 | Sequences (including `serial`) and identity columns | | ✓ |
 | Domains, composite types, range types, enum types, base types and shell types | | ✓ |
 | Collations, operators, operator classes and families | | ✓ |
@@ -206,9 +206,8 @@ and `ChangeEnum` (when a row holds a label that goes).
 ## Limits
 
 - **Unsupported objects are refused, not ignored.** On PostgreSQL these are partitioned, foreign and inheriting
-  tables; window functions; operator family members outside its classes; text search parsers and templates;
-  conversions; and non-default column settings (storage, compression, statistics target, options) on materialized
-  views. On SQLite they are virtual tables.
+  tables; operator family members outside its classes; text search parsers and templates; conversions; and
+  non-default column settings (storage, compression, statistics target, options) on materialized views. On SQLite they are virtual tables.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.
