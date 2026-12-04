@@ -241,6 +241,13 @@ const (
 	// its columns to text and back, which can fail.
 	ChangeBaseType ChangeKind = "change base type"
 
+	// AddConversion adds a conversion.
+	AddConversion ChangeKind = "add conversion"
+	// DropConversion drops a conversion.
+	DropConversion ChangeKind = "drop conversion"
+	// ChangeConversion changes a conversion; the plan drops it and creates it again.
+	ChangeConversion ChangeKind = "change conversion"
+
 	// AddSequence adds a sequence.
 	AddSequence ChangeKind = "add sequence"
 	// DropSequence drops a sequence.
@@ -292,7 +299,7 @@ type Change struct {
 	// Table is the table, the view or the materialized view the change is about, the
 	// signature of the function (see Function.Signature), the name of the collation, of the
 	// domain, of the composite type, of the range type, of the enum type, of the base type, of
-	// the sequence, of the text search dictionary or configuration, or that of the operator, class or
+	// the conversion, of the sequence, of the text search dictionary or configuration, or that of the operator, class or
 	// family (see diffOperators).
 	Table string
 	// Object is the column, constraint, index, statistics object, policy, rule, trigger, or label
@@ -352,6 +359,7 @@ func Diff(current, desired *Schema) []Change {
 	out := diffCollations(current.Collations, desired.Collations)
 	out = append(out, diffOperators(current, desired)...)
 	out = append(out, diffTextSearch(current, desired)...)
+	out = append(out, diffConversions(current.Conversions, desired.Conversions)...)
 	out = append(out, diffDomains(current.Domains, desired.Domains)...)
 	out = append(out, diffTypes(current.Types, desired.Types)...)
 	out = append(out, diffRanges(current.Ranges, desired.Ranges)...)
@@ -662,6 +670,34 @@ func diffOperators(current, desired *Schema) []Change {
 	out := diff([3]ChangeKind{AddOperatorFamily, DropOperatorFamily, ""}, families(current), families(desired))
 	out = append(out, diff([3]ChangeKind{AddOperator, DropOperator, ChangeOperator}, operators(current), operators(desired))...)
 	return append(out, diff([3]ChangeKind{AddOperatorClass, DropOperatorClass, ChangeOperatorClass}, classes(current), classes(desired))...)
+}
+
+// diffConversions lists the changes between the conversions of the schemas. A change's Table is
+// the conversion's name.
+func diffConversions(current, desired []*Conversion) []Change {
+	find := func(cs []*Conversion, name string) *Conversion {
+		for _, c := range cs {
+			if c.Name == name {
+				return c
+			}
+		}
+		return nil
+	}
+	var out []Change
+	for _, c := range current {
+		if find(desired, c.Name) == nil {
+			out = append(out, Change{Kind: DropConversion, Table: c.Name, From: c.Def})
+		}
+	}
+	for _, d := range desired {
+		switch c := find(current, d.Name); {
+		case c == nil:
+			out = append(out, Change{Kind: AddConversion, Table: d.Name, To: d.Def})
+		case c.Def != d.Def:
+			out = append(out, Change{Kind: ChangeConversion, Table: d.Name, From: c.Def, To: d.Def})
+		}
+	}
+	return out
 }
 
 // diffTextSearch lists the changes between the text search dictionaries and configurations of

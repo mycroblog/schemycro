@@ -93,6 +93,9 @@ func comments(s *Schema) []commented {
 	for _, c := range s.TextSearchConfigurations {
 		add(c.Name, c.Signature(), c.Comment)
 	}
+	for _, c := range s.Conversions {
+		add(c.Name, c.Signature(), c.Comment)
+	}
 	for _, d := range s.Domains {
 		granted(d.Name, d.Signature(), d.Comment, &d.Privileges)
 		for _, k := range d.Checks {
