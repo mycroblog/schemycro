@@ -71,7 +71,7 @@ ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
 		for _, m := range lines(mappings) {
 			c.Mappings = append(c.Mappings, "ALTER TEXT SEARCH CONFIGURATION "+quoteIdent(c.Name)+" ADD MAPPING FOR "+m)
 		}
-		c.Functions = lines(dicts)
+		c.DependsOn = lines(dicts)
 		s.TextSearchConfigurations = append(s.TextSearchConfigurations, c)
 		return nil
 	})
@@ -167,7 +167,7 @@ ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
 		}
 		c.Def += "CONVERSION " + quoteIdent(c.Name) + " FOR " + quoteLiteral(from) + " TO " + quoteLiteral(to) + " FROM " + fn
 		if sig != "" {
-			c.Functions = []string{sig}
+			c.DependsOn = []string{sig}
 		}
 		s.Conversions = append(s.Conversions, c)
 		return nil

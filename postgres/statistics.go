@@ -92,7 +92,7 @@ func (p *planner) statistics() (drop, create []string) {
 			uses := slices.ContainsFunc(st.Uses, func(c string) bool {
 				return changed[ct.Name][c] || p.added[ct.Name][c]
 			})
-			if ds == nil || ds.Def != st.Def || uses || p.calls(st.Functions, p.goneFns) || p.calls(st.Functions, p.replacedFns) {
+			if ds == nil || ds.Def != st.Def || uses || p.calls(st.DependsOn, p.goneFns) || p.calls(st.DependsOn, p.replacedFns) {
 				gone[ct.Name+"."+st.Name] = true
 				drop = append(drop, "DROP STATISTICS "+quoteIdent(st.Name))
 			}

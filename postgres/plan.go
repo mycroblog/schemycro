@@ -102,7 +102,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 				continue // the diff drops or changes it
 			}
 			// An index that a table rebuild drops, or that calls a function that changes.
-			if p.rebuilt[dt.Name] || p.calls(i.Functions, p.goneFns) || p.calls(i.Functions, p.replacedFns) {
+			if p.rebuilt[dt.Name] || p.calls(i.DependsOn, p.goneFns) || p.calls(i.DependsOn, p.replacedFns) {
 				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
 				addIdx = append(addIdx, di.Def)
 			}
@@ -116,7 +116,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		for _, i := range cm.Indexes {
 			di := m.Index(i.Name)
 			if di != nil && di.Def == i.Def && di.Unique == i.Unique &&
-				(p.calls(i.Functions, p.goneFns) || p.calls(i.Functions, p.replacedFns)) {
+				(p.calls(i.DependsOn, p.goneFns) || p.calls(i.DependsOn, p.replacedFns)) {
 				dropIdx = append(dropIdx, "DROP INDEX "+quoteIdent(i.Name))
 				addIdx = append(addIdx, di.Def)
 			}
@@ -245,7 +245,7 @@ type planner struct {
 // class or family, or text search object (see withStandIns) that uses one in set.
 func (p *planner) calls(signatures []string, set map[string]bool) bool {
 	return slices.ContainsFunc(signatures, func(s string) bool {
-		return set[s] || p.pseudo[s] != nil && p.calls(p.pseudo[s].Functions, set)
+		return set[s] || p.pseudo[s] != nil && p.calls(p.pseudo[s].DependsOn, set)
 	})
 }
 
@@ -296,7 +296,7 @@ func (p *planner) objects() {
 			p.goneFns[c.Table] = true
 		case schemycro.ChangeFunction:
 			cf, df := p.cur.Function(c.Table), p.des.Function(c.Table)
-			if cf.Procedure == df.Procedure && cf.Returns == df.Returns && cf.Params == df.Params {
+			if cf.Kind == df.Kind && cf.Returns == df.Returns && cf.Params == df.Params {
 				p.replacedFns[c.Table] = true
 			} else {
 				p.goneFns[c.Table] = true
@@ -322,7 +322,7 @@ func (p *planner) objects() {
 		for _, ct := range p.cur.Tables {
 			for _, c := range ct.Columns {
 				if c.Generated != "" && !blocked[ct.Name][c.Name] &&
-					(p.calls(c.Functions, p.goneFns) || c.GeneratedStored && p.calls(c.Functions, p.replacedFns)) {
+					(p.calls(c.DependsOn, p.goneFns) || c.GeneratedStored && p.calls(c.DependsOn, p.replacedFns)) {
 					block(ct.Name, c.Name)
 					more = true
 				}
@@ -339,7 +339,7 @@ func (p *planner) objects() {
 			}
 		}
 		for _, v := range p.cur.Views {
-			if !p.goneViews[v.Name] && (reads(v.Uses) || p.calls(v.Functions, p.goneFns)) {
+			if !p.goneViews[v.Name] && (reads(v.Uses) || p.calls(v.DependsOn, p.goneFns)) {
 				p.goneViews[v.Name], more = true, true
 				delete(p.replacedViews, v.Name)
 			}
@@ -347,15 +347,15 @@ func (p *planner) objects() {
 		// A materialized view stores the rows of its query: it is created again, so that they are
 		// computed again, when a function it calls changes its body or a view it reads its query.
 		for _, m := range p.cur.MaterializedViews {
-			stale := p.calls(m.Functions, p.replacedFns) ||
+			stale := p.calls(m.DependsOn, p.replacedFns) ||
 				slices.ContainsFunc(m.Uses, func(u schemycro.Use) bool { return p.replacedViews[u.Relation] })
-			if !p.goneViews[m.Name] && (reads(m.Uses) || p.calls(m.Functions, p.goneFns) || stale) {
+			if !p.goneViews[m.Name] && (reads(m.Uses) || p.calls(m.DependsOn, p.goneFns) || stale) {
 				p.goneViews[m.Name], more = true, true
 			}
 		}
 		for _, f := range p.cur.Functions {
 			sig := f.Signature()
-			if !p.goneFns[sig] && (reads(f.Uses) || p.calls(f.Functions, p.goneFns)) {
+			if !p.goneFns[sig] && (reads(f.Uses) || p.calls(f.DependsOn, p.goneFns)) {
 				p.goneFns[sig], more = true, true
 				delete(p.replacedFns, sig)
 			}
@@ -384,7 +384,7 @@ func (p *planner) tables() {
 		for _, c := range ct.Columns {
 			dc := dt.Column(c.Name)
 			switch {
-			case c.Generated != "" && p.calls(c.Functions, p.goneFns):
+			case c.Generated != "" && p.calls(c.DependsOn, p.goneFns):
 				if c.GeneratedStored && dc != nil && dc.Generated == "" {
 					// The column keeps its values and becomes an ordinary one.
 					dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP EXPRESSION")
@@ -407,7 +407,7 @@ func (p *planner) tables() {
 				dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" TYPE "+base+" USING "+quoteIdent(c.Name)+"::"+base)
 				k.Type = base
 				after.Columns = append(after.Columns, &k)
-			case c.Default != "" && p.calls(c.Functions, p.goneFns):
+			case c.Default != "" && p.calls(c.DependsOn, p.goneFns):
 				dropCols = append(dropCols, "ALTER COLUMN "+quoteIdent(c.Name)+" DROP DEFAULT")
 				k := *c
 				k.Default = ""
@@ -419,7 +419,7 @@ func (p *planner) tables() {
 		for _, k := range ct.Constraints {
 			// Dropping a column drops the constraints that use it: all but the foreign keys go
 			// first, and come back with the column.
-			if k.Kind != schemycro.ForeignKey && (dropped || p.calls(k.Functions, p.goneFns)) {
+			if k.Kind != schemycro.ForeignKey && (dropped || p.calls(k.DependsOn, p.goneFns)) {
 				dropCons = append(dropCons, "DROP CONSTRAINT "+quoteIdent(k.Name))
 				continue
 			}
@@ -429,13 +429,13 @@ func (p *planner) tables() {
 
 		regen := regenerated(after, dt)
 		for _, c := range after.Columns {
-			if dc := dt.Column(c.Name); dc != nil && c.GeneratedStored && dc.Generated != "" && p.calls(c.Functions, p.replacedFns) {
+			if dc := dt.Column(c.Name); dc != nil && c.GeneratedStored && dc.Generated != "" && p.calls(c.DependsOn, p.replacedFns) {
 				regen[c.Name] = true
 			}
 		}
 		recheck := map[string]bool{}
 		for _, k := range after.Constraints {
-			if k.Kind != schemycro.ForeignKey && p.calls(k.Functions, p.replacedFns) {
+			if k.Kind != schemycro.ForeignKey && p.calls(k.DependsOn, p.replacedFns) {
 				recheck[k.Name] = true
 			}
 		}
@@ -449,8 +449,8 @@ func (p *planner) tables() {
 		p.rebuilt[dt.Name] = dropped || len(regen) > 0
 		// The actions wait for the functions when the table calls one the plan creates or
 		// replaces.
-		callsMade := slices.ContainsFunc(dt.Columns, func(c *schemycro.Column) bool { return p.calls(c.Functions, made) }) ||
-			slices.ContainsFunc(dt.Constraints, func(k *schemycro.Constraint) bool { return p.calls(k.Functions, made) })
+		callsMade := slices.ContainsFunc(dt.Columns, func(c *schemycro.Column) bool { return p.calls(c.DependsOn, made) }) ||
+			slices.ContainsFunc(dt.Constraints, func(k *schemycro.Constraint) bool { return p.calls(k.DependsOn, made) })
 		p.post[dt.Name] = len(p.pre[dt.Name]) > 0 || callsMade
 	}
 }
@@ -487,7 +487,7 @@ func (p *planner) cast(c *schemycro.Column) (string, bool) {
 			retyped[b.Signature()] = true
 		}
 	}
-	if p.calls(c.Functions, retyped) {
+	if p.calls(c.DependsOn, retyped) {
 		return "text", true
 	}
 	if d, base := domainOf(p.cur, c.Type); d != nil && p.goneFns[d.Signature()] {
@@ -520,7 +520,7 @@ func (p *planner) drops(tables []string) []string {
 		case a.fn != nil && b.table != "":
 			return slices.ContainsFunc(a.fn.Uses, func(u schemycro.Use) bool { return u.Relation == b.table })
 		case a.fn != nil && b.fn != nil:
-			return slices.Contains(a.fn.Functions, b.fn.Signature())
+			return slices.Contains(a.fn.DependsOn, b.fn.Signature())
 		}
 		return false
 	}
@@ -577,7 +577,7 @@ func (p *planner) creates() []string {
 		case a.fn != nil && b.table != nil:
 			return slices.ContainsFunc(a.fn.Uses, func(u schemycro.Use) bool { return u.Relation == b.table.Name })
 		case a.fn != nil && b.fn != nil:
-			return slices.Contains(a.fn.Functions, b.fn.Signature())
+			return slices.Contains(a.fn.DependsOn, b.fn.Signature())
 		}
 		return false
 	}
@@ -610,9 +610,9 @@ func (p *planner) creates() []string {
 // calls the function signature.
 func tableCalls(t *schemycro.Table, signature string, indexes bool) bool {
 	has := func(fs []string) bool { return slices.Contains(fs, signature) }
-	return slices.ContainsFunc(t.Columns, func(c *schemycro.Column) bool { return has(c.Functions) }) ||
-		slices.ContainsFunc(t.Constraints, func(k *schemycro.Constraint) bool { return has(k.Functions) }) ||
-		indexes && slices.ContainsFunc(t.Indexes, func(i *schemycro.Index) bool { return has(i.Functions) })
+	return slices.ContainsFunc(t.Columns, func(c *schemycro.Column) bool { return has(c.DependsOn) }) ||
+		slices.ContainsFunc(t.Constraints, func(k *schemycro.Constraint) bool { return has(k.DependsOn) }) ||
+		indexes && slices.ContainsFunc(t.Indexes, func(i *schemycro.Index) bool { return has(i.DependsOn) })
 }
 
 // foreignKeys decides which foreign keys are dropped before the other statements and which are
@@ -894,7 +894,7 @@ func (p *planner) dropRoutine(f *schemycro.Function) string {
 }
 
 // define returns the statements that create or replace the function f of des, and give it back
-// what Restore holds if the plan drops it; or those that create the object f stands for (see
+// its owner if the plan drops it; or those that create the object f stands for (see
 // withStandIns), or change it in place.
 func (p *planner) define(f *schemycro.Function) []string {
 	sig := f.Signature()
@@ -905,8 +905,8 @@ func (p *planner) define(f *schemycro.Function) []string {
 		return create
 	}
 	out := []string{f.Def}
-	if p.goneFns[sig] {
-		out = append(out, p.cur.Function(sig).Restore...)
+	if cf := p.cur.Function(sig); p.goneFns[sig] && cf.Owner != "" {
+		out = append(out, "ALTER ROUTINE "+quoteIdent(cf.Name)+"("+cf.Args+") OWNER TO "+cf.Owner)
 	}
 	return out
 }

@@ -160,13 +160,13 @@ func castsTo(cur, des *schemycro.Schema, e *schemycro.EnumType) bool {
 			}
 		}
 		for _, d := range des.Domains {
-			mark(d.Signature(), d.Functions)
+			mark(d.Signature(), d.DependsOn)
 		}
 		for _, t := range des.Types {
-			mark(t.Signature(), t.Functions)
+			mark(t.Signature(), t.DependsOn)
 		}
 		for _, r := range des.Ranges {
-			mark(r.Signature(), r.Functions)
+			mark(r.Signature(), r.DependsOn)
 		}
 	}
 	for _, dt := range des.Tables {
@@ -175,7 +175,7 @@ func castsTo(cur, des *schemycro.Schema, e *schemycro.EnumType) bool {
 			continue
 		}
 		for _, dc := range dt.Columns {
-			if cc := ct.Column(dc.Name); cc != nil && cc.Type != dc.Type && in(dc.Functions) {
+			if cc := ct.Column(dc.Name); cc != nil && cc.Type != dc.Type && in(dc.DependsOn) {
 				return true
 			}
 		}

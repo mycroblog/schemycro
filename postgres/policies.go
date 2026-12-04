@@ -124,7 +124,7 @@ func (p *planner) decidePolicies(droppedTable map[string]bool, reads func([]sche
 				d = findPolicy(dt.Policies, c.Name)
 			}
 			if droppedTable[ct.Name] || d == nil || c.Def != d.Def && !alterable(c, d) ||
-				reads(c.Uses) || p.calls(c.Functions, p.goneFns) {
+				reads(c.Uses) || p.calls(c.DependsOn, p.goneFns) {
 				p.gonePolicies[triggerKey(ct.Name, c.Name)] = true
 			}
 		}

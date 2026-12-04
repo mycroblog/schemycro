@@ -92,7 +92,7 @@ WHERE n.nspname = $1`, s.Name, func(rows *sql.Rows) error {
 			params = "*"
 		}
 		f.Def = "CREATE OR REPLACE AGGREGATE " + quoteIdent(f.Name) + "(" + params + ") (" + strings.Join(opts, ", ") + ")"
-		f.Returns += " aggregate " + map[string]string{"n": "normal", "o": "ordered-set", "h": "hypothetical-set"}[kind]
+		f.Kind = map[string]string{"n": "aggregate", "o": "ordered-set aggregate", "h": "hypothetical-set aggregate"}[kind]
 		return nil
 	})
 }

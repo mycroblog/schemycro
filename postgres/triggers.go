@@ -77,7 +77,7 @@ ORDER BY 1, 2, 3, 4`, s.Name, func(rows *sql.Rows) error {
 		case column != "":
 			tg.Uses = append(tg.Uses, schemycro.Use{Relation: on, Column: column})
 		case function != "":
-			tg.Functions = append(tg.Functions, function)
+			tg.DependsOn = append(tg.DependsOn, function)
 		}
 		return nil
 	})
@@ -167,7 +167,7 @@ func (p *planner) decideTriggers(droppedTable map[string]bool, blocked map[strin
 	visit := func(on string, ts []*schemycro.Trigger, ownerGoes bool) {
 		for _, tg := range ts {
 			d := desTrigger(on, tg.Name)
-			if ownerGoes || d == nil || d.Def != tg.Def || p.calls(tg.Functions, p.goneFns) ||
+			if ownerGoes || d == nil || d.Def != tg.Def || p.calls(tg.DependsOn, p.goneFns) ||
 				slices.ContainsFunc(tg.Uses, func(u schemycro.Use) bool { return blocked[u.Relation][u.Column] }) {
 				p.goneTriggers[triggerKey(on, tg.Name)] = true
 			}
