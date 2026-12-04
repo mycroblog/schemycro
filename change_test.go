@@ -228,6 +228,25 @@ func TestDiffEnums(t *testing.T) {
 	}
 }
 
+func TestDiffRangesWithCanonicalFunctions(t *testing.T) {
+	canonical := func(def string) *schemycro.Function { return &schemycro.Function{Name: "c", Args: "r", Def: def} }
+	current := &schemycro.Schema{Ranges: []*schemycro.RangeType{
+		{Name: "r", Def: "CREATE TYPE r AS RANGE (CANONICAL = c)", Canonical: canonical("CREATE FUNCTION c")},
+		{Name: "s", Def: "CREATE TYPE s AS RANGE (CANONICAL = c)", Canonical: canonical("CREATE FUNCTION c")},
+	}}
+	desired := &schemycro.Schema{Ranges: []*schemycro.RangeType{
+		{Name: "r", Def: "CREATE TYPE r AS RANGE (CANONICAL = c)", Canonical: canonical("CREATE FUNCTION c COST 2")},
+		{Name: "s", Def: "CREATE TYPE s AS RANGE (CANONICAL = c)", Canonical: canonical("CREATE FUNCTION c")},
+	}}
+	got := schemycro.Diff(current, desired)
+	want := []schemycro.Change{{Kind: schemycro.ChangeRange, Table: "r",
+		From: "CREATE FUNCTION c;\nCREATE TYPE r AS RANGE (CANONICAL = c)",
+		To:   "CREATE FUNCTION c COST 2;\nCREATE TYPE r AS RANGE (CANONICAL = c)"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("Diff:\n got %v\nwant %v", got, want)
+	}
+}
+
 func TestDiffFunctions(t *testing.T) {
 	def := func(sig, body string) string { return "CREATE OR REPLACE FUNCTION " + sig + " " + body }
 	current := &schemycro.Schema{Functions: []*schemycro.Function{

@@ -457,7 +457,7 @@ func own(alias string) string {
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: partitioned and foreign
 // tables, types of its own other than domains, composite, range and enum types
-// (base and shell types), range types with a canonical function, the members of an operator
+// (base and shell types), the members of an operator
 // family that belong to none of its classes, text search parsers and templates, conversions;
 // tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default.
@@ -476,11 +476,6 @@ SELECT kind, object FROM (
     AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
     AND NOT EXISTS (
       SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'range type canonical function', t.typname::text
-  FROM pg_range r JOIN pg_type t ON t.oid = r.rngtypid JOIN pg_namespace n ON n.oid = t.typnamespace
-  WHERE n.nspname = $1 AND r.rngcanonical <> 0 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_type'::regclass AND x.objid = t.oid AND x.deptype = 'e')
   UNION ALL
   SELECT 'operator family member', o.opfname::text
   FROM pg_opfamily o JOIN pg_namespace n ON n.oid = o.opfnamespace

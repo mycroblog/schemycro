@@ -13,7 +13,8 @@ import (
 
 // inspectFunctions reads the functions and procedures of the schema s.Name into s, with what
 // they read and call, what calls them, and what Restore needs. The members of an extension, and
-// the functions PostgreSQL creates with a type (the constructors of a range type), are left out;
+// the functions PostgreSQL creates with a type (the constructors of a range type), and the
+// canonical functions of range types, which RangeType holds, are left out;
 // a window function is refused. An aggregate is read as a function (see inspectAggregates).
 func inspectFunctions(ctx context.Context, q querier, s *schemycro.Schema) error {
 	err := scan(ctx, q, `
@@ -23,6 +24,7 @@ SELECT p.proname, oidvectortypes(p.proargtypes), p.prokind::text, quote_ident(n.
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = $1 AND NOT EXISTS (
   SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i'))
+  AND NOT EXISTS (SELECT 1 FROM pg_range r WHERE r.rngcanonical = p.oid)
 ORDER BY 1, 2`, s.Name, func(rows *sql.Rows) error {
 		f := &schemycro.Function{}
 		var kind, qualifier string

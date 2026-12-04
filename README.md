@@ -117,7 +117,7 @@ On PostgreSQL:
 | Text search dictionary, configuration | When its template or parser stays | Otherwise |
 | Domain | Default, `NOT NULL`, checks | When its base type or collation changes |
 | Composite type | Attributes added, dropped or changing type | |
-| Range type | | When it changes |
+| Range type | | When it changes, or its canonical function does |
 | Enum type | Labels added, the others kept in order | When a label goes or the order changes, or the plan uses an added label (see below) |
 | Sequence, identity column | All options | |
 
@@ -130,6 +130,10 @@ the domain's base type) and back around the change, so their values are kept.
 PostgreSQL refuses to use an enum label in the transaction that adds it. When a definition of your schema holds an
 added label as a string literal (a default, a check, a view, a function, and so on), or the plan casts values of
 another type to the enum, the plan creates the enum type again instead of adding the label in place.
+
+A range type with a canonical function goes and comes with it: the plan creates the type as a shell, then the
+function, then the range type. PostgreSQL drops them only together, with `DROP TYPE ... CASCADE`; the plan checks
+first that nothing else depends on them, and fails otherwise.
 
 An object created again gets the comments and privileges your schema declares. A view or a function created again
 keeps its owner. Any other object the plan creates is owned by the role that runs `Apply`.
@@ -198,10 +202,10 @@ These kinds can fail on existing rows: `AddNotNullColumn`, `SetColumnNotNull`, `
 
 ## Limits
 
-- **Unsupported objects are refused, not ignored.** On PostgreSQL these are base and shell types; range types with a
-  canonical function; partitioned, foreign and inheriting tables; window functions; operator family members outside
-  its classes; text search parsers and templates; conversions; and non-default column settings (storage,
-  compression, statistics target, options) on materialized views. On SQLite they are virtual tables.
+- **Unsupported objects are refused, not ignored.** On PostgreSQL these are base and shell types; partitioned, foreign
+  and inheriting tables; window functions; operator family members outside its classes; text search parsers and
+  templates; conversions; and non-default column settings (storage, compression, statistics target, options) on
+  materialized views. On SQLite they are virtual tables.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.

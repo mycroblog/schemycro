@@ -738,8 +738,15 @@ func diffSequences(current, desired []*Sequence) []Change {
 }
 
 // diffRanges lists the changes between the range types of the schemas. A change's Table is the
-// range type's name.
+// range type's name. A range type changes when its definition or that of its canonical function
+// does.
 func diffRanges(current, desired []*RangeType) []Change {
+	def := func(r *RangeType) string {
+		if r.Canonical == nil {
+			return r.Def
+		}
+		return r.Canonical.Def + ";\n" + r.Def
+	}
 	find := func(rs []*RangeType, name string) *RangeType {
 		for _, r := range rs {
 			if r.Name == name {
@@ -751,15 +758,15 @@ func diffRanges(current, desired []*RangeType) []Change {
 	var out []Change
 	for _, c := range current {
 		if find(desired, c.Name) == nil {
-			out = append(out, Change{Kind: DropRange, Table: c.Name, From: c.Def})
+			out = append(out, Change{Kind: DropRange, Table: c.Name, From: def(c)})
 		}
 	}
 	for _, d := range desired {
 		switch c := find(current, d.Name); {
 		case c == nil:
-			out = append(out, Change{Kind: AddRange, Table: d.Name, To: d.Def})
-		case c.Def != d.Def:
-			out = append(out, Change{Kind: ChangeRange, Table: d.Name, From: c.Def, To: d.Def})
+			out = append(out, Change{Kind: AddRange, Table: d.Name, To: def(d)})
+		case def(c) != def(d):
+			out = append(out, Change{Kind: ChangeRange, Table: d.Name, From: def(c), To: def(d)})
 		}
 	}
 	return out

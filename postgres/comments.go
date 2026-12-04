@@ -160,6 +160,13 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 		standIn(r.Signature(), "TYPE "+quoteIdent(r.Name), &r.Comment)
 		grants(granted{grant: "TYPE " + quoteIdent(r.Name), privileges: &r.Privileges, defaults: &r.DefaultPrivileges,
 			owner: &r.Owner})
+		if f := r.Canonical; f != nil {
+			// It goes and comes with its range type.
+			routine := quoteIdent(f.Name) + "(" + f.Args + ")"
+			add(f.Signature(), "ROUTINE "+routine, &f.Comment, drops[r.Signature()])
+			grants(granted{grant: "ROUTINE " + routine, privileges: &f.Privileges, defaults: &f.DefaultPrivileges,
+				owner: &f.Owner})
+		}
 	}
 	for _, e := range s.Enums {
 		standIn(e.Signature(), "TYPE "+quoteIdent(e.Name), &e.Comment)

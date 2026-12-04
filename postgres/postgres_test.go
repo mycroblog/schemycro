@@ -280,12 +280,46 @@ func TestEnumLabelHeldByARow(t *testing.T) {
 	}
 }
 
+// TestRangeWithCanonicalFunctionUsedElsewhere changes a range type with a canonical function
+// that a column of another schema holds: the plan fails, instead of dropping the column with the
+// type, and changes nothing.
+func TestRangeWithCanonicalFunctionUsedElsewhere(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	ddl := `CREATE TYPE ir;
+		CREATE FUNCTION ir_canon(ir) RETURNS ir LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical';
+		CREATE TYPE ir AS RANGE (SUBTYPE = integer, CANONICAL = ir_canon)`
+	name := schema(t, c, ddl)
+	other := schema(t, c, "CREATE TABLE elsewhere (r "+name+".ir); INSERT INTO elsewhere VALUES ('[1,2]')")
+	d := postgres.New(name)
+	des, err := d.Desired(ctx, c, strings.Replace(ddl, "CANONICAL = ir_canon", "CANONICAL = ir_canon, SUBTYPE_DIFF = int4range_subdiff", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(before, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.Apply(ctx, c, p)
+	if err == nil || !strings.Contains(err.Error(), "other objects depend on type ir") {
+		t.Fatalf("Apply = %v, want an error naming type ir", err)
+	}
+	var r string
+	if err := c.QueryRowContext(ctx, "SELECT r::text FROM "+other+".elsewhere").Scan(&r); err != nil {
+		t.Fatal(err)
+	}
+	if r != "[1,3)" {
+		t.Errorf("the column of the other schema holds %q, want [1,3)", r)
+	}
+}
+
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
 		{"type", "shell", "CREATE TYPE shell"},
-		{"range type canonical function", "r", "CREATE TYPE r; " +
-			"CREATE FUNCTION r_canonical(r) RETURNS r LANGUAGE internal IMMUTABLE STRICT AS 'int4range_canonical'; " +
-			"CREATE TYPE r AS RANGE (SUBTYPE = integer, CANONICAL = r_canonical)"},
 		{"partitioned table", "t", "CREATE TABLE t (id integer) PARTITION BY RANGE (id)"},
 		{"window function", "rank1()", "CREATE FUNCTION rank1() RETURNS bigint LANGUAGE internal WINDOW AS 'window_row_number'"},
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
