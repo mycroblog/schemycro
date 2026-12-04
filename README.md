@@ -213,6 +213,9 @@ an object or to tell two changes apart; renaming a kind, removing one or changin
 version. A caller that decides by kind, such as one that refuses destructive changes, treats a kind it does not know
 as one that can lose data.
 
+`Dialect` is implemented by the packages `sqlite` and `postgres` only, and cannot be implemented outside this
+module: a minor version may add methods to it.
+
 The text of definitions (`Def`, and `From` and `To` of a change) is what SQLite or PostgreSQL gives back from its
 catalog. It may change with the version of the database or of the library, and is not part of what a version
 promises: compare it, show it, but do not parse it.
