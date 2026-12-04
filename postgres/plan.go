@@ -4,8 +4,11 @@ package postgres
 
 import (
 	"cmp"
+	"fmt"
+	"hash/fnv"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mycroblog/schemycro"
@@ -175,6 +178,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	p.lateConstraints(&after)
 	p.validateLater(&after)
+	p.notNullLater(&after)
 	dropViews, createViews := p.views()
 	dropTriggers, createTriggers := p.triggers()
 	dropStatistics, createStatistics := p.statistics()
@@ -241,17 +245,18 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	return &schemycro.Plan{
 		Changes: changes, Statements: inTx,
-		AfterCommit: slices.Concat(after.dropIdx, after.addIdx, after.addCons, after.validate, comments),
+		AfterCommit: slices.Concat(after.dropIdx, after.addIdx, after.validate, after.notNull, after.addCons, comments),
 	}, nil
 }
 
-// afterCommit holds the statements of an online plan that run after its transaction: the
-// indexes dropped and built concurrently, the primary keys and unique constraints added with
-// the indexes built for them, and the checks and foreign keys validated; and the names of
-// those indexes, and of those constraints by table and name, whose comments wait for them.
+// afterCommit holds the statements of an online plan that run after its transaction, in this
+// order: the indexes dropped and built concurrently; the checks and foreign keys validated; the
+// columns set NOT NULL; and the primary keys and unique constraints added with the indexes built
+// for them, once their columns are NOT NULL. It also holds the names of those indexes, and of
+// those constraints by table and name, whose comments wait for them.
 type afterCommit struct {
-	dropIdx, addIdx, addCons, validate []string
-	indexes, constraints               map[string]bool
+	dropIdx, addIdx, validate, notNull, addCons []string
+	indexes, constraints                        map[string]bool
 }
 
 // comments reports whether the statement s sets the comment of an index or a constraint that
@@ -368,6 +373,52 @@ func (p *planner) validateLater(a *afterCommit) {
 			}
 		}
 	}
+}
+
+// notNullLater makes, in an online plan, the columns of tables that stay NOT NULL without a
+// scan of the table under its lock: the transaction adds a check that the column is not null,
+// NOT VALID; after it, the check is validated, which reads the rows without blocking writes, and
+// SET NOT NULL, which PostgreSQL proves from the check, drops the check with it. A column that
+// becomes an identity column is set NOT NULL in the transaction, as ADD GENERATED needs it.
+func (p *planner) notNullLater(a *afterCommit) {
+	if !p.online {
+		return
+	}
+	for _, dt := range p.des.Tables {
+		ct := p.cur.Table(dt.Name)
+		if ct == nil {
+			continue
+		}
+		for _, dc := range dt.Columns {
+			cc := ct.Column(dc.Name)
+			if cc == nil || cc.NotNull || !dc.NotNull || cc.Identity == "" && dc.Identity != "" {
+				continue
+			}
+			set := "ALTER COLUMN " + quoteIdent(dc.Name) + " SET NOT NULL"
+			i := slices.Index(p.alter[dt.Name], set)
+			if i < 0 {
+				continue
+			}
+			check := notNullCheck(ct, dt, dc.Name)
+			p.alter[dt.Name][i] = "ADD CONSTRAINT " + quoteIdent(check) + " CHECK (" + quoteIdent(dc.Name) + " IS NOT NULL) NOT VALID"
+			a.validate = append(a.validate, alterStmt(dt.Name, []string{"VALIDATE CONSTRAINT " + quoteIdent(check)}))
+			a.notNull = append(a.notNull, alterStmt(dt.Name, []string{set, "DROP CONSTRAINT " + quoteIdent(check)}))
+		}
+	}
+}
+
+// notNullCheck names the check that stands for NOT NULL on the column of ct and dt while an
+// online plan makes it NOT NULL: a name that neither table gives a constraint, and short enough
+// that PostgreSQL keeps it whole.
+func notNullCheck(ct, dt *schemycro.Table, column string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(column))
+	base := fmt.Sprintf("schemycro_not_null_%08x", h.Sum32())
+	name := base
+	for n := 2; ct.Constraint("name "+name) != nil || dt.Constraint("name "+name) != nil; n++ {
+		name = base + "_" + strconv.Itoa(n)
+	}
+	return name
 }
 
 // concurrently turns the CREATE INDEX statement def into one that builds the index without
