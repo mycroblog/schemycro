@@ -58,6 +58,19 @@ func schema(t *testing.T, c *sql.Conn, ddl string) string {
 	return name
 }
 
+// since skips the test on a PostgreSQL earlier than the major version major, whose syntax it
+// uses.
+func since(t *testing.T, c *sql.Conn, major int) {
+	t.Helper()
+	var version int
+	if err := c.QueryRowContext(t.Context(), "SELECT current_setting('server_version_num')::integer").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version < major*10000 {
+		t.Skipf("needs PostgreSQL %d", major)
+	}
+}
+
 func exec(t *testing.T, c *sql.Conn, query string) {
 	t.Helper()
 	if _, err := c.ExecContext(t.Context(), query); err != nil {
@@ -382,6 +395,7 @@ func TestDropTablesThatReferenceEachOther(t *testing.T) {
 }
 
 func TestTypeChangeUnderGeneratedColumns(t *testing.T) {
+	since(t, conn(t), 18)
 	p := converge(t,
 		`CREATE TABLE t (
 		   id text PRIMARY KEY,
@@ -1579,6 +1593,9 @@ func TestBlocking(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			c := conn(t)
+			if tc.name == "virtual generated column" {
+				since(t, c, 18)
+			}
 			var opts []postgres.Option
 			if tc.online {
 				opts = append(opts, postgres.Online(time.Second))

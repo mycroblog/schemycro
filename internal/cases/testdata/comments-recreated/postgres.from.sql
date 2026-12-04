@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-CREATE TABLE t (id integer PRIMARY KEY, a text, b integer, g integer GENERATED ALWAYS AS (b + 1) VIRTUAL,
+CREATE TABLE t (id integer PRIMARY KEY, a text, b integer, g integer,
   CONSTRAINT t_b CHECK (b > 0));
 CREATE INDEX t_a ON t (a);
 CREATE FUNCTION trg() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';

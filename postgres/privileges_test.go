@@ -145,6 +145,7 @@ ALTER FUNCTION f() OWNER TO pg_monitor`)
 // table owned by another role, gets its privileges, those its owner grants itself included.
 func TestColumnAddedAgainGetsItsPrivileges(t *testing.T) {
 	c := conn(t)
+	since(t, c, 18)
 	d := postgres.New(schema(t, c, `CREATE TABLE t (id integer, a integer GENERATED ALWAYS AS (id + 1) STORED);
 ALTER TABLE t OWNER TO pg_monitor;
 GRANT SELECT (a) ON t TO pg_read_all_stats`))

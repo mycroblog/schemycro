@@ -9,11 +9,24 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  # The tests on each PostgreSQL version that CI covers (README, Database versions). What uses
+  # syntax of a later version skips itself on an earlier one.
+  test-postgres:
+    name: test (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: "17"
+            image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          - postgres: "18"
+            image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+          - postgres: "19"
+            image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
     services:
       postgres:
-        image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        image: ${{ matrix.image }}
         env:
           POSTGRES_USER: schemycro
           POSTGRES_PASSWORD: schemycro
@@ -30,6 +43,18 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+
+  # The check that the ruleset of main and .github/release-check.sh require: the tests passed on
+  # every PostgreSQL version.
+  test:
+    if: always()
+    needs: test-postgres
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every version passed
+        env:
+          RESULT: ${{ needs.test-postgres.result }}
+        run: test "$RESULT" = success
 
   lint:
     runs-on: ubuntu-latest
