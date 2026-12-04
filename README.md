@@ -322,8 +322,8 @@ promises: compare it, show it, but do not parse it.
 - **A new major version of PostgreSQL** is not supported until a release says so: that release tests it and follows
   what changed in its catalog. Until then, the library does not refuse it, but a new major version may print
   definitions differently, so a plan may report changes on a database that did not change. A minor release can
-  change what the catalog holds too: PostgreSQL 17.12, 18.7 and 19.0 added the internal column option `pg_attver`, which
-  schemycro 0.3 and later ignore.
+  change what the catalog holds too: PostgreSQL 17.12, 18.7 and 19.0 added the internal column option
+  `pg_attver`, which schemycro 0.3 and later ignore.
 - **SQLite**: the tests run on the SQLite that `modernc.org/sqlite` bundles (3.54). `Inspect` needs 3.37 or later,
   which has `PRAGMA table_list`.
 
