@@ -67,6 +67,7 @@ If the schema or the database holds something schemycro does not handle (see [Li
 | Indexes, including partial and expression indexes | ✓ | ✓ |
 | Views and triggers | ✓ | ✓ |
 | `STRICT` and `WITHOUT ROWID` tables | ✓ | |
+| FTS5 virtual tables (see below) | ✓ | |
 | Exclusion constraints, table and column options, row-level security, policies, rules, extended statistics | | ✓ |
 | Partitioned tables and their partitions (see below) | | ✓ |
 | Materialized views, with the storage, compression, statistics target and options of their columns | | ✓ |
@@ -175,7 +176,13 @@ An object created again gets the comments and privileges your schema declares. A
 keeps its owner. Any other object the plan creates is owned by the role that runs `Apply`.
 
 On SQLite, a view or a trigger that changes is dropped and created again. Views and triggers that use a table being
-rebuilt or dropped are dropped first and created again afterwards.
+rebuilt or dropped are dropped first and created again afterwards. A rebuilt table keeps the rowid of each row.
+
+A virtual table that changes is dropped and created again, and its rows go with it. The tables FTS5 creates to hold
+its rows are not read as tables. An FTS5 table with an external content table (`content=`) is filled from that table
+when it is created (`'rebuild'`), so that it holds what the triggers that keep it in step expect; a content table
+that is rebuilt keeps the rowids it is indexed by. SQLite has no triggers on virtual tables; those on the content
+table are read and applied as others.
 
 ### Partitioned tables (PostgreSQL)
 
@@ -218,13 +225,14 @@ PostgreSQL checks a PL/pgSQL body only when it runs. A plan can therefore create
 ## Change kinds
 
 A `Change` has a `Kind`, the `Table` it belongs to, the `Object` it is about (a column, a constraint, an index, and
-so on), and `From` and `To` values. `Destructive()` is true for `DropTable`, `DropColumn` and `DropTypeAttribute`:
-the changes that lose data.
+so on), and `From` and `To` values. `Destructive()` is true for `DropTable`, `DropColumn`, `DropTypeAttribute`,
+`DropVirtualTable` and `ChangeVirtualTable`: the changes that lose data.
 
 | Object | Kinds |
 | --- | --- |
 | Table | `AddTable`, `DropTable`, `ChangeTableOptions` |
 | Partition | `AttachPartition`, `DetachPartition` (`From` and `To` are the partitioned table and the bound) |
+| Virtual table (SQLite) | `AddVirtualTable`, `DropVirtualTable`, `ChangeVirtualTable` |
 | Column | `AddColumn`, `AddNotNullColumn`, `DropColumn`, `ChangeColumnType`, `SetColumnNotNull`, `DropColumnNotNull`, `ChangeColumnDefault`, `ChangeColumnCollation`, `ChangeColumnGenerated`, `ChangeColumnOptions`, `ChangeColumn` (SQLite) |
 | Identity column | `AddIdentity`, `DropIdentity`, `ChangeIdentity` |
 | Primary key | `AddPrimaryKey`, `DropPrimaryKey`, `ChangePrimaryKey` |
@@ -262,8 +270,8 @@ lock that blocks writes to them (or reads, for a materialized view it creates ag
 rebuilt table (SQLite) or columns cast around a type change (PostgreSQL), a column added with a stored generation
 expression, an identity or a default that calls a function, `SET NOT NULL`, `SET LOGGED`/`UNLOGGED`, a check, a
 foreign key (both tables) or a domain check validated in the transaction, an index built in the transaction, a
-partition attached, and a materialized view created again. An online plan moves most of these out of the transaction (see above), and they
-leave the list.
+partition attached, a materialized view created again, and the content table of an FTS5 table filled from it
+(SQLite). An online plan moves most of these out of the transaction (see above), and they leave the list.
 
 These kinds can fail on existing rows: `AddNotNullColumn`, `SetColumnNotNull`, `AddUniqueIndex`,
 `ChangeUniqueIndex`, `AddCheck`, `ChangeCheck`, `AddExclusion`, `AttachPartition`, `ChangeExclusion`, `ChangeCollation`,
@@ -288,8 +296,7 @@ promises: compare it, show it, but do not parse it.
 
 - **Unsupported objects are refused, not ignored.** On PostgreSQL these are foreign tables, tables with inheritance
   other than partitions, the partitions described above; operator family members outside its classes; and text
-  search parsers and templates. On SQLite they are
-  virtual tables.
+  search parsers and templates. On SQLite they are virtual tables of modules other than FTS5.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.

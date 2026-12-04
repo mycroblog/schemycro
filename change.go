@@ -105,6 +105,14 @@ const (
 	// new key.
 	ChangeUniqueIndex ChangeKind = "change unique index"
 
+	// AddVirtualTable adds a SQLite virtual table.
+	AddVirtualTable ChangeKind = "add virtual table"
+	// DropVirtualTable drops a SQLite virtual table, with its rows.
+	DropVirtualTable ChangeKind = "drop virtual table"
+	// ChangeVirtualTable changes the module or the arguments of a SQLite virtual table, which
+	// is dropped, with its rows, and created again.
+	ChangeVirtualTable ChangeKind = "change virtual table"
+
 	// AddView adds a view.
 	AddView ChangeKind = "add view"
 	// DropView drops a view.
@@ -343,10 +351,11 @@ func (c Change) String() string {
 	return s
 }
 
-// Destructive reports whether the change loses data by itself: it drops a table, a column, or
-// an attribute of a composite type.
+// Destructive reports whether the change loses data by itself: it drops a table, a column, an
+// attribute of a composite type, or a virtual table, or creates a virtual table again.
 func (c Change) Destructive() bool {
-	return c.Kind == DropTable || c.Kind == DropColumn || c.Kind == DropTypeAttribute
+	return c.Kind == DropTable || c.Kind == DropColumn || c.Kind == DropTypeAttribute ||
+		c.Kind == DropVirtualTable || c.Kind == ChangeVirtualTable
 }
 
 // SortChanges sorts changes by table, then by object, then by kind, from, and to, so that a
@@ -391,6 +400,19 @@ func Diff(current, desired *Schema) []Change {
 			out = append(out, Change{Kind: AddFunction, Table: df.Signature(), To: df.Def})
 		case cf.Def != df.Def || cf.Kind != df.Kind:
 			out = append(out, Change{Kind: ChangeFunction, Table: df.Signature(), From: cf.Def, To: df.Def})
+		}
+	}
+	for _, cv := range current.VirtualTables {
+		if desired.VirtualTable(cv.Name) == nil {
+			out = append(out, Change{Kind: DropVirtualTable, Table: cv.Name, From: cv.Def})
+		}
+	}
+	for _, dv := range desired.VirtualTables {
+		switch cv := current.VirtualTable(dv.Name); {
+		case cv == nil:
+			out = append(out, Change{Kind: AddVirtualTable, Table: dv.Name, To: dv.Def})
+		case cv.Def != dv.Def:
+			out = append(out, Change{Kind: ChangeVirtualTable, Table: dv.Name, From: cv.Def, To: dv.Def})
 		}
 	}
 	for _, cv := range current.Views {

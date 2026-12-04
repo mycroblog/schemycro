@@ -33,8 +33,8 @@ import (
 	"github.com/mycroblog/schemycro/sqlite"
 )
 
-// allKinds are the kinds of change. PostgreSQL produces all but that of SQLite's column
-// definitions; SQLite all but those of partitions, column options, exclusion constraints, extended
+// allKinds are the kinds of change. PostgreSQL produces all but those of SQLite's column
+// definitions and virtual tables; SQLite all but those of partitions, column options, exclusion constraints, extended
 // statistics, row-level security and policies, rules, collations, operators and their classes
 // and families, text search dictionaries and configurations, domains, composite types,
 // range types, enum types, base types, conversions, sequences, identity columns, comments, privileges, materialized views, functions
@@ -42,6 +42,7 @@ import (
 var allKinds = []schemycro.ChangeKind{
 	schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 	schemycro.AttachPartition, schemycro.DetachPartition,
+	schemycro.AddVirtualTable, schemycro.DropVirtualTable, schemycro.ChangeVirtualTable,
 	schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
 	schemycro.ChangeColumnType, schemycro.SetColumnNotNull, schemycro.DropColumnNotNull,
 	schemycro.ChangeColumnDefault, schemycro.ChangeColumnCollation, schemycro.ChangeColumnGenerated,
@@ -82,7 +83,10 @@ var allKinds = []schemycro.ChangeKind{
 }
 
 var (
-	sqliteOnly   = []schemycro.ChangeKind{schemycro.ChangeColumn}
+	sqliteOnly = []schemycro.ChangeKind{
+		schemycro.ChangeColumn,
+		schemycro.AddVirtualTable, schemycro.DropVirtualTable, schemycro.ChangeVirtualTable,
+	}
 	postgresOnly = []schemycro.ChangeKind{
 		schemycro.AttachPartition, schemycro.DetachPartition,
 		schemycro.ChangeColumnOptions,
