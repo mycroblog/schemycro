@@ -68,6 +68,7 @@ If the schema or the database holds something schemycro does not handle (see [Li
 | Views and triggers | ✓ | ✓ |
 | `STRICT` and `WITHOUT ROWID` tables | ✓ | |
 | Exclusion constraints, table and column options, row-level security, policies, rules, extended statistics | | ✓ |
+| Partitioned tables and their partitions (see below) | | ✓ |
 | Materialized views, with the storage, compression, statistics target and options of their columns | | ✓ |
 | Functions, procedures, aggregates and window functions | | ✓ |
 | Sequences (including `serial`) and identity columns | | ✓ |
@@ -176,12 +177,35 @@ keeps its owner. Any other object the plan creates is owned by the role that run
 On SQLite, a view or a trigger that changes is dropped and created again. Views and triggers that use a table being
 rebuilt or dropped are dropped first and created again afterwards.
 
+### Partitioned tables (PostgreSQL)
+
+A partition is described by its partitioned table and its bound. Its columns are those of its partitioned table, and
+what it has from its partitioned table (constraints, indexes, triggers) is not compared while it stays a partition:
+add a column, an index or a constraint to the partitioned table, and its partitions follow.
+
+- **A new partition** is created with `CREATE TABLE ... PARTITION OF`, with the constraints of its own.
+- **A table that becomes a partition** is attached with `ATTACH PARTITION`, which reads its rows to check that they
+  fit the bound. It is first given the columns, `NOT NULL` and checks of its partitioned table that it lacks.
+  Constraints and indexes that equal what its partitioned table gives it are kept; the others come with the attach.
+- **A partition whose bound or partitioned table changes** is detached, changed and attached again.
+- **A partition that becomes a table of its own** is detached. It keeps its rows and what it had from its
+  partitioned table, which become its own: your schema declares them on the table.
+- **A partition that goes** is detached, then dropped. Dropping a partitioned table drops its partitions.
+- **A table that becomes partitioned, stops being partitioned or changes its partition key** is dropped and created
+  again (`DropTable` and `AddTable`), so its rows are lost. Its partitions are detached from it first and attached
+  to the new one, or become tables of their own.
+
+A partition's columns cannot have a default or generation expression, `NOT NULL`, storage, compression, statistics
+target or options of their own, and a partition belongs to a partitioned table of the same schema: `Inspect` refuses
+others. PostgreSQL builds no index of a partitioned table concurrently, so an online plan builds them in the
+transaction.
+
 ### What can make a plan fail
 
 `Apply` rolls back in these cases:
 
-- **Rows violate the change.** Examples are a new `NOT NULL` column without a default, a new unique index, or a new
-  `CHECK`. These changes have kinds of their own (see [Change kinds](#change-kinds)), so you can find them before
+- **Rows violate the change.** Examples are a new `NOT NULL` column without a default, a new unique index, a new
+  `CHECK`, or a partition attached with rows outside its bound. These changes have kinds of their own (see [Change kinds](#change-kinds)), so you can find them before
   applying. Fix the rows first; schemycro does not migrate data.
 - **Objects outside the managed schema depend on a changed object.** PostgreSQL refuses to drop or alter it. This
   includes views and functions in other schemas, and a collation still used elsewhere.
@@ -200,6 +224,7 @@ the changes that lose data.
 | Object | Kinds |
 | --- | --- |
 | Table | `AddTable`, `DropTable`, `ChangeTableOptions` |
+| Partition | `AttachPartition`, `DetachPartition` (`From` and `To` are the partitioned table and the bound) |
 | Column | `AddColumn`, `AddNotNullColumn`, `DropColumn`, `ChangeColumnType`, `SetColumnNotNull`, `DropColumnNotNull`, `ChangeColumnDefault`, `ChangeColumnCollation`, `ChangeColumnGenerated`, `ChangeColumnOptions`, `ChangeColumn` (SQLite) |
 | Identity column | `AddIdentity`, `DropIdentity`, `ChangeIdentity` |
 | Primary key | `AddPrimaryKey`, `DropPrimaryKey`, `ChangePrimaryKey` |
@@ -236,12 +261,12 @@ the changes that lose data.
 lock that blocks writes to them (or reads, for a materialized view it creates again): a column type change, a
 rebuilt table (SQLite) or columns cast around a type change (PostgreSQL), a column added with a stored generation
 expression, an identity or a default that calls a function, `SET NOT NULL`, `SET LOGGED`/`UNLOGGED`, a check, a
-foreign key (both tables) or a domain check validated in the transaction, an index built in the transaction, and a
-materialized view created again. An online plan moves most of these out of the transaction (see above), and they
+foreign key (both tables) or a domain check validated in the transaction, an index built in the transaction, a
+partition attached, and a materialized view created again. An online plan moves most of these out of the transaction (see above), and they
 leave the list.
 
 These kinds can fail on existing rows: `AddNotNullColumn`, `SetColumnNotNull`, `AddUniqueIndex`,
-`ChangeUniqueIndex`, `AddCheck`, `ChangeCheck`, `AddExclusion`, `ChangeExclusion`, `ChangeCollation`,
+`ChangeUniqueIndex`, `AddCheck`, `ChangeCheck`, `AddExclusion`, `AttachPartition`, `ChangeExclusion`, `ChangeCollation`,
 `SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`, `ChangeTypeAttribute`, `ChangeRange`, `ChangeBaseType`
 and `ChangeEnum` (when a row holds a label that goes).
 
@@ -261,8 +286,9 @@ promises: compare it, show it, but do not parse it.
 
 ## Limits
 
-- **Unsupported objects are refused, not ignored.** On PostgreSQL these are partitioned, foreign and inheriting
-  tables; operator family members outside its classes; and text search parsers and templates. On SQLite they are
+- **Unsupported objects are refused, not ignored.** On PostgreSQL these are foreign tables, tables with inheritance
+  other than partitions, the partitions described above; operator family members outside its classes; and text
+  search parsers and templates. On SQLite they are
   virtual tables.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.

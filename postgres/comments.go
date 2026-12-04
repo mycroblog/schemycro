@@ -206,8 +206,8 @@ func inspectComments(ctx context.Context, q querier, s *schemycro.Schema) error 
 WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1)
 SELECT k.key, d.description FROM pg_description d JOIN (
   SELECT 'pg_class'::regclass AS classoid, c.oid, 0 AS objsubid,
-         CASE c.relkind WHEN 'r' THEN 'table ' WHEN 'v' THEN 'view ' WHEN 'm' THEN 'materialized view '
-           WHEN 'i' THEN 'index ' WHEN 'S' THEN 'sequence ' END || c.relname ||
+         CASE c.relkind WHEN 'r' THEN 'table ' WHEN 'p' THEN 'table ' WHEN 'v' THEN 'view ' WHEN 'm' THEN 'materialized view '
+           WHEN 'i' THEN 'index ' WHEN 'I' THEN 'index ' WHEN 'S' THEN 'sequence ' END || c.relname ||
          CASE c.relkind WHEN 'S' THEN '()' ELSE '' END AS key
   FROM pg_class c WHERE c.relnamespace IN (SELECT oid FROM ns)
   UNION ALL

@@ -135,7 +135,7 @@ FROM d JOIN pg_attrdef ad ON d.classid = 'pg_attrdef'::regclass AND ad.oid = d.o
 JOIN pg_class c ON c.oid = ad.adrelid JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
 UNION ALL
 SELECT 'column', c.relname, a.attname, d.signature
-FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid AND c.relkind = 'r' AND d.objsubid > 0
+FROM d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid AND c.relkind IN ('r', 'p') AND d.objsubid > 0
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
 UNION ALL
 SELECT 'type', c.relname, '', d.signature
@@ -159,7 +159,7 @@ FROM d JOIN pg_constraint con ON d.classid = 'pg_constraint'::regclass AND con.o
 JOIN pg_class c ON c.oid = con.conrelid
 UNION ALL
 SELECT 'index', t.relname, i.relname, d.signature
-FROM d JOIN pg_class i ON d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'
+FROM d JOIN pg_class i ON d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind IN ('i', 'I')
 JOIN pg_index x ON x.indexrelid = i.oid JOIN pg_class t ON t.oid = x.indrelid
 UNION ALL
 SELECT 'index', t.relname, i.relname, f.signature

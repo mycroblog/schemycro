@@ -15,7 +15,7 @@ func inspectPolicies(ctx context.Context, q querier, s *schemycro.Schema) error 
 	err := scan(ctx, q, `
 SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind = 'r' ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
+WHERE n.nspname = $1 AND `+own("c")+` AND c.relkind IN ('r', 'p') ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
 		var table string
 		var enabled, forced bool
 		if err := rows.Scan(&table, &enabled, &forced); err != nil {

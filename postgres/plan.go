@@ -66,6 +66,10 @@ import (
 // recreated between the drop and the re-creation of those foreign keys.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
+	cur, renamedTables, err := renameRecreated(cur, changes)
+	if err != nil {
+		return nil, err
+	}
 	cur, renamed, err := renameCollations(cur, changes)
 	if err != nil {
 		return nil, err
@@ -77,7 +81,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			in.kept[e.Signature()] = e.Def
 		}
 	}
-	pc, pd := withStandIns(cur, in), withStandIns(des, in)
+	pc, pd := partitionViews(withStandIns(cur, in), withStandIns(des, in))
 	var goneColls []string
 	for _, c := range changes {
 		if c.Kind == schemycro.DropCollation {
@@ -105,8 +109,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	// built holds the tables and materialized views that stay whose indexes the transaction
 	// builds.
 	built := map[string]bool{}
-	for _, dt := range des.Tables {
-		ct := cur.Table(dt.Name)
+	for _, dt := range p.des.Tables {
+		ct := p.cur.Table(dt.Name)
 		if ct == nil {
 			continue
 		}
@@ -123,8 +127,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			}
 		}
 	}
-	for _, m := range des.MaterializedViews {
-		cm := cur.MaterializedView(m.Name)
+	for _, m := range p.des.MaterializedViews {
+		cm := p.cur.MaterializedView(m.Name)
 		if cm == nil || p.goneViews[m.Name] {
 			continue
 		}
@@ -139,12 +143,12 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		}
 	}
 	for _, c := range p.changes {
-		dt := des.Table(c.Table)
+		dt := p.des.Table(c.Table)
 		if dt == nil {
 			if p.goneViews[c.Table] {
 				continue // the indexes of a materialized view go and come with it
 			}
-			if m := des.MaterializedView(c.Table); m != nil {
+			if m := p.des.MaterializedView(c.Table); m != nil {
 				dt = &schemycro.Table{Name: m.Name, Indexes: m.Indexes}
 			}
 		}
@@ -191,7 +195,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	dropPolicies, createPolicies := p.policies()
 	dropRules, createRules := p.rules()
 	firstColls, lastColls := collations(changes, des, renamed)
-	stmts := slices.Concat(firstColls, dropTriggers, dropRules, dropPolicies, dropStatistics, dropViews)
+	detach, attach := partitions(pc, pd, p.changes)
+	stmts := slices.Concat(renamedTables, firstColls, detach, dropTriggers, dropRules, dropPolicies, dropStatistics, dropViews)
 	stmts = append(stmts, p.alterAll(cur, p.dropFK)...)
 	stmts = append(stmts, dropIdx...)
 	firstDomains, lastDomains := p.alterDomains()
@@ -208,6 +213,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			stmts = append(stmts, alterStmt(t.Name, a))
 		}
 	}
+	// Dropping a partitioned table drops its partitions.
+	dropTables = slices.DeleteFunc(dropTables, func(t string) bool { return slices.Contains(dropTables, p.cur.Table(t).PartitionOf) })
 	stmts = append(stmts, p.drops(dropTables)...)
 	for _, t := range des.Tables {
 		if a := p.alter[t.Name]; len(a) > 0 && !p.post[t.Name] {
@@ -226,6 +233,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	stmts = append(stmts, lastOwners...)
 	stmts = append(stmts, addIdx...)
 	stmts = append(stmts, p.options(stmts)...)
+	stmts = append(stmts, attach...)
 	stmts = append(stmts, createStatistics...)
 	stmts = append(stmts, p.alterAll(des, p.addFK)...)
 	stmts = append(stmts, createViews...)
@@ -324,6 +332,12 @@ func (p *planner) blocking(built map[string]bool, domains, stmts []string) []str
 			out[m.Name] = true
 		}
 	}
+	// ATTACH PARTITION reads the table to check that its rows fit the bound.
+	for _, c := range p.changes {
+		if c.Kind == schemycro.AttachPartition {
+			out[c.Table] = true
+		}
+	}
 	return slices.Sorted(maps.Keys(out))
 }
 
@@ -403,6 +417,10 @@ func (p *planner) concurrently(on, name string) bool {
 	if ct == nil {
 		return true
 	}
+	// PostgreSQL builds no index of a partitioned table concurrently.
+	if ct.PartitionBy != "" || dt.PartitionBy != "" {
+		return false
+	}
 	if ct.ReplicaIdentity == "index "+name || dt.ReplicaIdentity == "index "+name {
 		return false
 	}
@@ -459,6 +477,9 @@ func (p *planner) validateLater(a *afterCommit) {
 		return
 	}
 	for _, dt := range p.des.Tables {
+		if p.attached(dt.Name) {
+			continue
+		}
 		for _, k := range dt.Constraints {
 			if k.Kind != schemycro.Check && k.Kind != schemycro.ForeignKey ||
 				strings.HasSuffix(k.Def, " NOT VALID") || strings.Contains(k.Def, "NOT ENFORCED") {
@@ -475,6 +496,15 @@ func (p *planner) validateLater(a *afterCommit) {
 	}
 }
 
+// attached reports whether the plan attaches table as a partition: ATTACH PARTITION, in the
+// transaction, needs the table's checks valid and its columns NOT NULL as its partitioned
+// table's are, so an online plan keeps those in the transaction.
+func (p *planner) attached(table string) bool {
+	return slices.ContainsFunc(p.changes, func(c schemycro.Change) bool {
+		return c.Kind == schemycro.AttachPartition && c.Table == table
+	})
+}
+
 // notNullLater makes, in an online plan, the columns of tables that stay NOT NULL without a
 // scan of the table under its lock: the transaction adds a check that the column is not null,
 // NOT VALID; after it, the check is validated, which reads the rows without blocking writes, and
@@ -486,7 +516,7 @@ func (p *planner) notNullLater(a *afterCommit) {
 	}
 	for _, dt := range p.des.Tables {
 		ct := p.cur.Table(dt.Name)
-		if ct == nil {
+		if ct == nil || p.attached(dt.Name) {
 			continue
 		}
 		for _, dc := range dt.Columns {
@@ -902,6 +932,8 @@ func (p *planner) creates() []string {
 	// needs reports whether a needs b to exist.
 	needs := func(a, b node) bool {
 		switch {
+		case a.table != nil && b.table != nil:
+			return a.table.PartitionOf == b.table.Name
 		case a.table != nil && b.fn != nil:
 			return tableCalls(a.table, b.fn.Signature(), false)
 		case a.fn != nil && b.table != nil:
@@ -1179,17 +1211,35 @@ func regenerated(ct, dt *schemycro.Table) map[string]bool {
 	return out
 }
 
+// createTable returns the CREATE TABLE statement of t, with its columns, unless it is a
+// partition, and its constraints other than foreign keys; a partition with its partitioned
+// table and its bound, a partitioned table with its partition key.
 func createTable(t *schemycro.Table) string {
 	var defs []string
-	for _, c := range t.Columns {
-		defs = append(defs, columnDef(c))
+	if t.PartitionOf == "" {
+		for _, c := range t.Columns {
+			defs = append(defs, columnDef(c))
+		}
 	}
 	for _, k := range t.Constraints {
 		if k.Kind != schemycro.ForeignKey {
 			defs = append(defs, "CONSTRAINT "+quoteIdent(k.Name)+" "+k.Def)
 		}
 	}
-	return "CREATE TABLE " + quoteIdent(t.Name) + " (\n  " + strings.Join(defs, ",\n  ") + "\n)"
+	s := "CREATE TABLE " + quoteIdent(t.Name)
+	if t.PartitionOf != "" {
+		s += " PARTITION OF " + quoteIdent(t.PartitionOf)
+	}
+	if len(defs) > 0 || t.PartitionOf == "" {
+		s += " (\n  " + strings.Join(defs, ",\n  ") + "\n)"
+	}
+	if t.PartitionOf != "" {
+		s += " " + t.PartitionBound
+	}
+	if t.PartitionBy != "" {
+		s += " PARTITION BY " + t.PartitionBy
+	}
+	return s
 }
 
 func columnDef(c *schemycro.Column) string {

@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT
+INSERT INTO r VALUES (1);
+INSERT INTO p VALUES (1, '2025-03-01', 1, 'x'), (2, '2026-03-01', 1, 'y'), (3, '2021-03-01', NULL, 'z'), (4, '2030-03-01', NULL, 'w');
+INSERT INTO loose VALUES (5, '2027-03-01', NULL, 'v');
+INSERT INTO q VALUES (1, 'q');
+INSERT INTO s VALUES (1, 2);
+INSERT INTO gone VALUES (1);
+INSERT INTO k VALUES (1, 2);
+INSERT INTO refp VALUES (1, '2025-03-01');
