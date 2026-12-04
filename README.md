@@ -4,38 +4,31 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/mycroblog/schemycro.svg)](https://pkg.go.dev/github.com/mycroblog/schemycro)
 [![Version](https://img.shields.io/github/v/tag/mycroblog/schemycro?sort=semver&label=version)](https://github.com/mycroblog/schemycro/tags)
 
-Declarative schema management for SQLite and PostgreSQL in Go. You declare the schema you want as SQL.
-schemycro brings a database to it without migration files: it inspects, diffs, plans and applies the changes.
+Declarative schema management for SQLite and PostgreSQL in Go. You write the schema you want as SQL, and schemycro
+brings a database to it, without migration files: it inspects the database, diffs it against your schema, plans the
+changes, and applies them.
 
-- The desired schema is run on a scratch database, so the database parses and validates the SQL. schemycro then reads both
-  databases back: PostgreSQL's catalog in canonical form, and SQLite's stored `CREATE` statements, normalized and
-  cross-checked with its pragmas.
-- It handles tables, columns, indexes (partial and expression ones included), primary keys, unique constraints, `CHECK`s,
-  foreign keys, defaults, collations, generated columns, views, triggers, SQLite's `STRICT` and `WITHOUT ROWID`, and
-  PostgreSQL's sequences (`serial` included), identity columns, domains, composite and range types, collations,
-  operators, operator classes and families, text search dictionaries and configurations, exclusion constraints, extended
-  statistics, row-level security and policies, rules, table and column options, materialized views, functions,
-  aggregates and procedures, the comments on all of these, and the privileges on tables, columns, views, sequences,
-  functions and types.
-- Every change carries a kind and says whether it loses data, so that a caller can refuse destructive changes.
-- It uses `database/sql` and leaves the choice of driver to the caller. It needs no cgo.
+- **The database checks your SQL.** Your schema runs on a scratch database, so you get the database's own errors.
+  schemycro then reads both databases back and compares what they hold, not the text you wrote.
+- **Each change says what it does.** It has a kind, such as `DropColumn` or `AddUniqueIndex`, so you can refuse
+  destructive changes or review risky ones before applying.
+- **A plan applies in one transaction.** If any statement fails, nothing changes.
+- **No cgo, no driver.** It uses `database/sql`; you pick the driver.
 
-It is built for [`my`](https://github.com/mycroblog/my), the ActivityPub server of mycroblog
-([ADR-0023](https://github.com/mycroblog/my/blob/main/docs/adr/0023-declarative-schema-management.md)), and it knows nothing about it.
+## Install
 
 ```sh
-go get github.com/mycroblog/schemycro@v0.1.0
+go get github.com/mycroblog/schemycro
 ```
 
 ## Use
 
-Each dialect package (`sqlite`, `postgres`) implements `schemycro.Dialect`. Read the desired schema on a scratch
-database, read the target, plan, check the changes, and apply:
+Each dialect package (`sqlite`, `postgres`) implements `schemycro.Dialect`:
 
 ```go
-d := postgres.New("public") // or sqlite.New()
+d := postgres.New("public") // the schema to manage; or sqlite.New()
 
-desired, err := d.Desired(ctx, dev, ddl) // dev: a scratch connection
+desired, err := d.Desired(ctx, dev, ddl) // dev: a scratch connection (see below)
 if err != nil { ... }
 current, err := d.Inspect(ctx, conn)
 if err != nil { ... }
@@ -46,161 +39,183 @@ for _, c := range plan.Changes {
 		return fmt.Errorf("refusing %s", c) // a dropped table or column
 	}
 }
-err = d.Apply(ctx, conn, plan) // one transaction
+err = d.Apply(ctx, conn, plan)
 ```
 
-`plan.Statements` is the SQL that `Apply` runs, for a dry run. A schema object the library does not handle makes
-`Inspect` and `Desired` return a `*schemycro.UnsupportedError` that names it.
+`plan.Statements` holds the SQL that `Apply` runs, so you can print it for a dry run.
+
+If the schema or the database holds something schemycro does not handle (see [Limits](#limits)), `Desired` and
+`Inspect` return a `*schemycro.UnsupportedError` that names it. They never skip it silently.
 
 ### The scratch database
 
-- **PostgreSQL**: `dev` is any connection to a database where the caller may create a schema, such as the target
-  database itself. `Desired` creates a schema with a unique name, runs the DDL there with `search_path` set to it and
-  `public` (for extensions), and inspects it, all in one transaction that it rolls back: nothing remains, whatever
-  happens. Extensions the schema needs must exist beforehand (`CREATE EXTENSION` in `public`).
-- **SQLite**: `dev` must be an empty database, such as a new in-memory one opened with a single connection. The tables
-  stay in it. Functions the schema calls, in defaults too, must exist on `dev`: SQLite checks a default only when a row
-  uses it, a view only when it is read, and a trigger only when it fires, so `Desired` compiles each view, each trigger
-  and the defaults of each table, and refuses one that does not compile.
+`Desired` runs your DDL on `dev` and reads the result.
 
-### Applying
+- **PostgreSQL**: `dev` can be any connection where you may create a schema, including the target database itself.
+  `Desired` works in a temporary schema, inside a transaction that it rolls back, so it leaves nothing behind. Create
+  the extensions your schema needs beforehand, in `public`.
+- **SQLite**: `dev` must be an empty database, such as a new in-memory one with a single connection. Register on it the
+  functions your schema calls. `Desired` compiles every view, trigger and default, so a typo fails here rather than
+  when a row first uses it.
 
-- **PostgreSQL**: one transaction, with `search_path` set to the target schema. The plan merges the actions on a table
-  into one `ALTER TABLE`, casts type changes with `USING`, and drops and re-adds the foreign keys around a change of the
-  key they reference. A view changes with `CREATE OR REPLACE VIEW` when PostgreSQL allows it (its columns stay, and new
-  ones go last). Otherwise it is dropped first and created last, as is every view that reads a view so dropped, a table
-  that goes, or a column that goes or changes its type or collation; views are dropped and created in dependency
-  order. A view created again gets back its owner, the privileges its owner granted, and its comment.
-  A materialized view that changes is dropped and created `WITH DATA`, with its indexes, in the same order as views; so
-  is one whose rows would be stale: one that calls a function whose body changes or reads a view whose query changes.
-  It gets back its owner, privileges and comment too.
-  A function or procedure changes with `CREATE OR REPLACE` when it keeps its kind, result type and parameters (names,
-  modes and defaults). Otherwise it is dropped and created, as is every function that reads what goes or changes type
-  as above, or calls a function so dropped; the defaults, generated columns, checks, indexes and views that call it are
-  removed before and put back after. Functions and views are dropped, dependents first, and created in one dependency
-  order, so that a function in standard SQL can read a view. When a body changes in place, the stored generated columns, the indexes and the
-  checks that call the function are computed and checked again, as PostgreSQL does not. A function created again gets
-  back its owner, the privileges its owner granted, and its comment. PostgreSQL checks a PL/pgSQL body only when it
-  runs: a plan can create one that fails then. A trigger that changes is dropped and created; so is one whose view is
-  dropped, that uses a column that goes or changes its type or collation, or whose `WHEN` clause calls a function so
-  dropped. Triggers are dropped first and created last. A table's logging, storage parameters (its TOAST table's
-  included) and replica identity, and its columns' storage, compression, statistics target and options, are set after
-  the indexes; the replica identity again when the plan re-creates the index it uses, and a column's options again when
-  the plan adds it again or changes its type. An extended statistics object that changes, or that uses a column the
-  plan drops, adds again or retypes (which resets its statistics target), or a function it changes, is dropped first
-  and created after the options, with its target. Row-level security is enabled, disabled, forced or not with the
-  options. A policy is dropped first and created last when it goes, when `ALTER POLICY` cannot change it (its command
-  or kind changes, or it loses a `USING` or `WITH CHECK`), or when it reads a table, view or column, or calls a
-  function, that the plan drops or retypes; otherwise a changed policy is altered last. A rule is dropped first and
-  created last when it goes, when its table or view goes or is created again, or when it reads what the plan drops or
-  retypes, or calls a function the plan drops; otherwise a changed rule is replaced last (`CREATE OR REPLACE RULE`).
-  The schema's collations are created first and dropped last. A changed collation is renamed and created again first;
-  the columns that use it are changed to the new one, and the indexes, constraints, views and other objects that name
-  it are built again, before the old one is dropped. If something still uses the old one, that drop fails and `Apply`
-  rolls back. Operators, operator classes and families are planned like functions: each is created after the
-  functions and operators it uses and before what uses it, and dropped in the reverse order; one that changes, or that
-  uses a function the plan drops, is dropped and created again with what uses it. An index whose operator class uses
-  a function whose body changes is built again. Text search dictionaries and configurations are planned the same way,
-  but one that keeps its template or parser is changed in place (`ALTER TEXT SEARCH DICTIONARY`, `... CONFIGURATION
-  ... DROP/ADD MAPPING`), and then the indexes and stored generated columns that use it are built and computed again.
-  So are domains: a domain changes its default, `NOT NULL` and checks in place (`ALTER DOMAIN`), and one whose base
-  type or collation changes is dropped and created again, with its columns cast to the old base type before and back
-  after, and what uses it dropped and created again. Composite types are created before what uses them and dropped
-  after; their attributes change in place (`ALTER TYPE ... DROP/ADD ATTRIBUTE`, `ALTER ATTRIBUTE ... TYPE`). PostgreSQL
-  refuses to change the type of an attribute while a column holds the type, so the columns that hold it, themselves
-  or through other types, are cast to text and back around that change, after the attributes are added and dropped.
-  An attribute added to such a type cannot be of a type the plan creates: that plan fails and rolls back. PostgreSQL
-  cannot change a range type, so one that changes is dropped and created again, with what uses it; the columns that
-  hold it, themselves, as its multirange type or through other types and domains, are cast to text and back around
-  it, and the indexes and constraints on them dropped and created again. A sequence changes its options in place
-  (`ALTER SEQUENCE`), which keeps its current value; it is created before the defaults that call `nextval` on it and
-  dropped after them, and takes its owner (`OWNED BY`) once the owning column exists, after losing one that goes. An
-  identity column changes in place (`ADD GENERATED`, `SET GENERATED` with its sequence's options, `DROP IDENTITY`),
-  which keeps its sequence's current value; a column made an identity column has its sequence set after its greatest
-  value (its least, when it counts down), unless the sequence starts beyond it. Comments (`COMMENT ON`) are set once
-  their objects exist, changed and removed, and set again on the objects the plan drops and creates again. Privileges
-  are granted and revoked (`GRANT`, `REVOKE`) once their objects exist, from those an object has, or from its default
-  ones when the plan creates it or creates it again; grants added by hand on the target are revoked.
-- **SQLite**: `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off outside the
-  transaction, as SQLite requires, and restores it. A table gets `ALTER TABLE ... ADD COLUMN` when SQLite allows it;
-  any other change rebuilds it with [the procedure SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter),
-  keeping its rows and recreating its indexes and triggers. SQLite has no `ALTER VIEW`: a view that changes is dropped
-  and created, and so is a trigger. As SQLite checks every view and trigger when the rebuild renames its table, the
-  views that read a table that is rebuilt or dropped, and the views that read those, are dropped first and created
-  last, in dependency order; the triggers that name such a table or view are dropped first and created after the
-  views. Before committing,
-  `Apply` runs `PRAGMA foreign_key_check` and rolls back if the plan increased the number of violations.
+## What it handles
 
-### Change kinds
+| | SQLite | PostgreSQL |
+| --- | :-: | :-: |
+| Tables, columns, defaults, generated columns, collations | ✓ | ✓ |
+| Primary keys, unique constraints, `CHECK`, foreign keys | ✓ | ✓ |
+| Indexes, including partial and expression indexes | ✓ | ✓ |
+| Views and triggers | ✓ | ✓ |
+| `STRICT` and `WITHOUT ROWID` tables | ✓ | |
+| Exclusion constraints, table and column options, row-level security, policies, rules, extended statistics | | ✓ |
+| Materialized views | | ✓ |
+| Functions, procedures and aggregates | | ✓ |
+| Sequences (including `serial`) and identity columns | | ✓ |
+| Domains, composite types and range types | | ✓ |
+| Collations, operators, operator classes and families | | ✓ |
+| Text search dictionaries and configurations | | ✓ |
+| Comments on all of the above | | ✓ |
+| Privileges on tables, columns, views, sequences, functions and types | | ✓ |
 
-`Change.Kind` tells what a change does without reading SQL: adding, dropping, or changing a table, a column (type,
-nullability, default, collation, generation), a primary key, a unique constraint, a `CHECK`, a foreign key, an index,
-extended statistics (`AddStatistics`, `DropStatistics`, `ChangeStatistics`; PostgreSQL only), row-level security
-(`ChangeRowSecurity`; PostgreSQL only), a policy (`AddPolicy`, `DropPolicy`, `ChangePolicy`; PostgreSQL only), a
-rule (`AddRule`, `DropRule`, `ChangeRule`; PostgreSQL only), a collation (`AddCollation`, `DropCollation`,
-`ChangeCollation`; PostgreSQL only), an operator (`AddOperator`, `DropOperator`, `ChangeOperator`; PostgreSQL only),
-an operator class (`AddOperatorClass`, `DropOperatorClass`, `ChangeOperatorClass`; PostgreSQL only), an operator
-family (`AddOperatorFamily`, `DropOperatorFamily`; PostgreSQL only), a text search dictionary or configuration
-(`AddTextSearchDictionary`, `DropTextSearchDictionary`, `ChangeTextSearchDictionary`, `AddTextSearchConfiguration`,
-`DropTextSearchConfiguration`, `ChangeTextSearchConfiguration`; PostgreSQL only), a domain (`AddDomain`,
-`DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`,
-`DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck`; PostgreSQL only), a composite type
-(`AddType`, `DropType`, `AddTypeAttribute`, `DropTypeAttribute`, `ChangeTypeAttribute`; PostgreSQL only), a range
-type (`AddRange`, `DropRange`, `ChangeRange`; PostgreSQL only), a sequence (`AddSequence`, `DropSequence`,
-`ChangeSequence`; PostgreSQL only), an identity column (`AddIdentity`, `DropIdentity`, `ChangeIdentity`; PostgreSQL
-only), a view (`AddView`, `DropView`, `ChangeView`), a materialized view (`AddMaterializedView`, `DropMaterializedView`,
-`ChangeMaterializedView`, which computes its rows again; its indexes have the index kinds; PostgreSQL only), a trigger
-on a table or a view (`AddTrigger`, `DropTrigger`, `ChangeTrigger`, and on PostgreSQL `ChangeTriggerEnabled` for
-`ENABLE`/`DISABLE`), a function, aggregate or procedure (`AddFunction`, `DropFunction`, `ChangeFunction`; PostgreSQL
-only), the comment of any of these (`ChangeComment`, with `Change.Object` naming the object; PostgreSQL only), or
-the privileges on a table, a column, a view, a sequence, a function or a type (`ChangePrivileges`, with
-`Change.Object` naming the object; PostgreSQL only).
-The changes that can fail on existing rows have kinds of their own: adding a `NOT NULL` column without a default
-(`AddNotNullColumn`), making a column `NOT NULL` (`SetColumnNotNull`), adding a unique index or making one unique
-(`AddUniqueIndex`, `ChangeUniqueIndex`), adding or changing a `CHECK` (`AddCheck`, `ChangeCheck`), adding or
-changing an exclusion constraint (`AddExclusion`, `ChangeExclusion`), changing a collation (`ChangeCollation`),
-which builds again the unique indexes and the constraints that use it, and making a domain `NOT NULL` or adding or
-changing a check of one (`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`), and changing the type of an
-attribute of a composite type (`ChangeTypeAttribute`) or the definition of a range type (`ChangeRange`).
-`Change.Destructive` is true for dropping a table, a column, or an attribute of a composite type.
+## Applying a plan
 
-## What it does not handle
+### What `Apply` guarantees
 
-- **Objects other than tables, views, functions, and what belongs to them.** On PostgreSQL: window functions, types of
-  the schema's own other than domains, composite and range types (enums, and others), range types with a canonical
-  function, partitioned, foreign and inheriting tables, members of an operator family outside its classes
-  (`ALTER OPERATOR FAMILY ... ADD`), text search parsers and templates, conversions, and non-default storage,
-  compression, statistics targets and options of the columns of materialized views. On SQLite: virtual tables. `Inspect`
-  and `Desired` refuse them with an `UnsupportedError`.
-  Extensions, and the tables, views, sequences, functions and types they own, are neither read nor refused: create
-  them before applying. A view that reads an extension's table is planned like one reading a table of another schema.
-- **Renames.** Renaming a table or a column is a drop and an add, so the plan loses the data; `Destructive` reports it.
-- **Data migrations.** A change that rows violate (a new `CHECK`, unique index, or `NOT NULL`) fails, and the whole
-  plan rolls back. Converting the rows first is the caller's job.
-- **Column order.** Columns are compared by name. A column added to an existing table goes last, whatever its place in
-  the desired schema.
-- **Owners** are not compared, nor the privileges that roles other than an object's owner grant on it. An object the
-  plan creates is owned by the role that applies it, but a view or a function created again gets back its owner. A
-  view created again does not keep the defaults of its columns.
-- **A default, check, generated column, index or trigger that calls a function reading a view** that the plan drops
-  and creates again: the plan drops and creates such functions with the views, so the change fails and rolls back.
-- **Views and functions of other schemas** that use the managed tables or functions are not dropped around a change:
-  PostgreSQL then refuses the change, and the plan rolls back. Nor does the plan know what a PL/pgSQL body or a body
-  given as a string reads or calls.
-- **SQLite text comparison.** SQLite keeps no canonical form of expressions, so two texts that mean the same, such as a
-  reordered `IN` list, differ and rebuild the table: safe, but slow on a big table. SQLite records no dependencies
-  either, so a view or a trigger is taken to use every table and view its text names, even where the name is a
-  column's: such a view or trigger may be dropped and created with a table it does not use.
-- **Several schemas at once.** A PostgreSQL dialect manages the tables of one schema.
+- **One transaction.** If a statement fails, the whole plan rolls back and the database is as it was.
+- **Rows are kept.** On PostgreSQL, tables are altered in place and type changes cast the values (`USING`). On SQLite,
+  a change that `ALTER TABLE` cannot make rebuilds the table the way
+  [SQLite documents](https://www.sqlite.org/lang_altertable.html#otheralter), copying its rows.
+- **Sequences keep their values.** Changing a sequence or an identity column does not reset it. A column made an
+  identity column starts after its largest value.
+- **The result matches your schema.** Inspecting the database after `Apply` and diffing it with the desired schema
+  gives no changes.
+
+On SQLite, `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off around the
+transaction (SQLite requires this to rebuild tables) and turns it back on. Before committing, it runs
+`PRAGMA foreign_key_check` and rolls back if the plan added violations.
+
+### What is changed in place, and what is created again
+
+Some objects cannot be altered, so the plan drops them and creates them again. It also drops and creates again the
+objects that depend on them, in dependency order. This matters if other code depends on these objects, or if
+rebuilding them is slow.
+
+On PostgreSQL:
+
+| Object | Changed in place | Dropped and created again |
+| --- | --- | --- |
+| Column | Type, default, `NOT NULL`, collation, generation expression | When its generation changes in a way `SET EXPRESSION`/`DROP EXPRESSION` cannot express, or a generated column reads a column whose type changes |
+| View | `CREATE OR REPLACE VIEW`, when its columns stay (new ones go last) | Otherwise, or when what it reads is dropped or changes type |
+| Materialized view | | When it changes, or when the functions or views it uses change (so its rows are computed again) |
+| Function, procedure, aggregate | `CREATE OR REPLACE`, when its kind, result type and parameters stay | Otherwise, or when what it uses is dropped or changes type |
+| Trigger | Enabled state | When it changes, or when what it uses is dropped or changes type |
+| Policy | `ALTER POLICY` | When its command or kind changes, it loses `USING` or `WITH CHECK`, or what it uses is dropped or changes type |
+| Rule | `CREATE OR REPLACE RULE` | When its table or view is created again, or what it uses is dropped or changes type |
+| Extended statistics | | When it changes, or its columns or functions change |
+| Collation | | When it changes: the new one is created, its users move to it, and the old one is dropped |
+| Operator, operator class and family | | When it changes, or a function it uses is dropped |
+| Text search dictionary, configuration | When its template or parser stays | Otherwise |
+| Domain | Default, `NOT NULL`, checks | When its base type or collation changes |
+| Composite type | Attributes added, dropped or changing type | |
+| Range type | | When it changes |
+| Sequence, identity column | All options | |
+
+When a function body or a text search object changes in place, the indexes, checks and stored generated columns that
+use it are built and computed again, because PostgreSQL does not do this by itself.
+
+Columns that hold a domain, composite type or range type whose definition changes are cast to text (or to the
+domain's base type) and back around the change, so their values are kept.
+
+An object created again gets the comments and privileges your schema declares. A view or a function created again
+keeps its owner. Any other object the plan creates is owned by the role that runs `Apply`.
+
+On SQLite, a view or a trigger that changes is dropped and created again. Views and triggers that use a table being
+rebuilt or dropped are dropped first and created again afterwards.
+
+### What can make a plan fail
+
+`Apply` rolls back in these cases:
+
+- **Rows violate the change.** Examples are a new `NOT NULL` column without a default, a new unique index, or a new
+  `CHECK`. These changes have kinds of their own (see [Change kinds](#change-kinds)), so you can find them before
+  applying. Fix the rows first; schemycro does not migrate data.
+- **Objects outside the managed schema depend on a changed object.** PostgreSQL refuses to drop or alter it. This
+  includes views and functions in other schemas, and a collation still used elsewhere.
+- **A default, check, generated column, index or trigger calls a function that reads a view the plan creates
+  again.**
+- **A new attribute of a composite type that columns hold uses a type the plan creates.**
+
+PostgreSQL checks a PL/pgSQL body only when it runs. A plan can therefore create a function that fails later.
+
+## Change kinds
+
+A `Change` has a `Kind`, the `Table` it belongs to, the `Object` it is about (a column, a constraint, an index, and
+so on), and `From` and `To` values. `Destructive()` is true for `DropTable`, `DropColumn` and `DropTypeAttribute`:
+the changes that lose data.
+
+| Object | Kinds |
+| --- | --- |
+| Table | `AddTable`, `DropTable`, `ChangeTableOptions` |
+| Column | `AddColumn`, `AddNotNullColumn`, `DropColumn`, `ChangeColumnType`, `SetColumnNotNull`, `DropColumnNotNull`, `ChangeColumnDefault`, `ChangeColumnCollation`, `ChangeColumnGenerated`, `ChangeColumnOptions`, `ChangeColumn` (SQLite) |
+| Identity column | `AddIdentity`, `DropIdentity`, `ChangeIdentity` |
+| Primary key | `AddPrimaryKey`, `DropPrimaryKey`, `ChangePrimaryKey` |
+| Unique constraint | `AddUnique`, `DropUnique`, `ChangeUnique` |
+| `CHECK` | `AddCheck`, `DropCheck`, `ChangeCheck` |
+| Exclusion constraint | `AddExclusion`, `DropExclusion`, `ChangeExclusion` |
+| Foreign key | `AddForeignKey`, `DropForeignKey`, `ChangeForeignKey` |
+| Index | `AddIndex`, `AddUniqueIndex`, `DropIndex`, `ChangeIndex`, `ChangeUniqueIndex` |
+| View | `AddView`, `DropView`, `ChangeView` |
+| Materialized view | `AddMaterializedView`, `DropMaterializedView`, `ChangeMaterializedView` |
+| Trigger | `AddTrigger`, `DropTrigger`, `ChangeTrigger`, `ChangeTriggerEnabled` |
+| Function, procedure, aggregate | `AddFunction`, `DropFunction`, `ChangeFunction` |
+| Extended statistics | `AddStatistics`, `DropStatistics`, `ChangeStatistics` |
+| Row-level security | `ChangeRowSecurity` |
+| Policy | `AddPolicy`, `DropPolicy`, `ChangePolicy` |
+| Rule | `AddRule`, `DropRule`, `ChangeRule` |
+| Collation | `AddCollation`, `DropCollation`, `ChangeCollation` |
+| Operator | `AddOperator`, `DropOperator`, `ChangeOperator` |
+| Operator class | `AddOperatorClass`, `DropOperatorClass`, `ChangeOperatorClass` |
+| Operator family | `AddOperatorFamily`, `DropOperatorFamily` |
+| Text search dictionary | `AddTextSearchDictionary`, `DropTextSearchDictionary`, `ChangeTextSearchDictionary` |
+| Text search configuration | `AddTextSearchConfiguration`, `DropTextSearchConfiguration`, `ChangeTextSearchConfiguration` |
+| Domain | `AddDomain`, `DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`, `DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck` |
+| Composite type | `AddType`, `DropType`, `AddTypeAttribute`, `DropTypeAttribute`, `ChangeTypeAttribute` |
+| Range type | `AddRange`, `DropRange`, `ChangeRange` |
+| Sequence | `AddSequence`, `DropSequence`, `ChangeSequence` |
+| Comment | `ChangeComment` (`Object` names the object, such as `table t` or `column t.c`) |
+| Privileges | `ChangePrivileges` (`Object` names the object, as for comments) |
+
+These kinds can fail on existing rows: `AddNotNullColumn`, `SetColumnNotNull`, `AddUniqueIndex`,
+`ChangeUniqueIndex`, `AddCheck`, `ChangeCheck`, `AddExclusion`, `ChangeExclusion`, `ChangeCollation`,
+`SetDomainNotNull`, `AddDomainCheck`, `ChangeDomainCheck`, `ChangeTypeAttribute` and `ChangeRange`.
+
+## Limits
+
+- **Unsupported objects are refused, not ignored.** On PostgreSQL these are enums and other types besides domains,
+  composite and range types; range types with a canonical function; partitioned, foreign and inheriting tables;
+  window functions; operator family members outside its classes; text search parsers and templates; conversions; and
+  non-default column settings (storage, compression, statistics target, options) on materialized views. On SQLite
+  they are virtual tables.
+- **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
+- **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
+- **Column order is not kept.** Columns are compared by name, and a new column goes last.
+- **Owners are not compared.** Neither are privileges granted by roles other than the object's owner. Privileges
+  granted by the owner are compared: a grant added by hand on the target is revoked.
+- **One PostgreSQL schema at a time.** A dialect manages the objects of the schema you give it.
+- **SQLite compares text.** SQLite keeps no canonical form of expressions, so two that mean the same but are written
+  differently (such as a reordered `IN` list) count as a change, and the table is rebuilt. This is safe but can be
+  slow on a large table.
+- **SQLite records no dependencies.** A view or trigger is taken to use every table and view whose name appears in
+  its text, so it may be dropped and created again more often than needed.
 
 ## How it is tested
 
 - A case corpus (`internal/cases`) runs every change kind on both dialects, with rows, on every pull request.
-- The convergence check of ADR-0023 §2 (`internal/history`) runs on `main`, over every pair of
-  consecutive revisions of `my`'s schema history, on SQLite and PostgreSQL 18: the database brought from the old
-  revision equals the new revision applied from empty, and a second diff is empty.
-- Tests on databases that hold rows cover table rebuilds, `USING` casts, defaults filling existing rows, rollbacks of
-  changes that rows violate, and changing a key that foreign keys reference.
+- A convergence check (`internal/history`) replays the full schema history of a real application on SQLite and
+  PostgreSQL 18. For every pair of consecutive revisions, the migrated database must equal the newer revision applied
+  from empty, and a second diff must be empty.
+- Tests with data cover table rebuilds, type casts, defaults filling existing rows, rollbacks, and changes to keys
+  that foreign keys reference.
 
 ## License
 
