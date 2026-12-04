@@ -207,6 +207,25 @@ target or options of their own, and a partition belongs to a partitioned table o
 others. PostgreSQL builds no index of a partitioned table concurrently, so an online plan builds them in the
 transaction.
 
+### Locks
+
+`Apply` runs the plan in one transaction (online plans aside), and every lock a statement takes is held until the
+transaction ends.
+
+- **PostgreSQL.** Most statements that change a table (`ALTER TABLE`, `DROP`) take an `ACCESS EXCLUSIVE` lock on it,
+  which blocks its reads and writes. A few take a weaker lock that still blocks its writes: `CREATE INDEX` (`SHARE`),
+  and `CREATE TRIGGER` and adding a foreign key (`SHARE ROW EXCLUSIVE`, the latter on both tables). A table is
+  therefore locked from the first statement that changes it until the commit. Most statements only change the
+  catalog and are quick. The exceptions read or rewrite a table in full under its lock, and `Plan.Blocking` lists the
+  tables they touch (see [Change kinds](#change-kinds)). A statement waits for its lock as long as the session's
+  `lock_timeout` allows, which is forever by default.
+- **SQLite.** The transaction takes the database's write lock at its first statement and holds it until the commit.
+  Other connections cannot write in the meantime; whether they can read depends on the journal mode (in WAL mode
+  they can). `Plan.Blocking` lists the tables that the plan rebuilds or reads in full.
+
+[Online plans](#online-plans-postgresql) shorten the locks on PostgreSQL. That work was done in the milestone
+[Online migration](https://github.com/mycroblog/schemycro/milestone/12).
+
 ### What can make a plan fail
 
 `Apply` rolls back in these cases:
@@ -292,17 +311,37 @@ The text of definitions (`Def`, and `From` and `To` of a change) is what SQLite 
 catalog. It may change with the version of the database or of the library, and is not part of what a version
 promises: compare it, show it, but do not parse it.
 
+### Database versions
+
+- **PostgreSQL 18** is the version every release is tested on (see [How it is tested](#how-it-is-tested)).
+- **Earlier PostgreSQL versions are not supported.** The library does not check the server's version, so it does
+  not refuse them. But nothing is tested on them. On 16 and earlier, `Inspect` fails, because it reads catalog
+  columns that PostgreSQL 17 added.
+- **A new major version of PostgreSQL** is not supported until a release says so: that release runs the checks on
+  it and follows what changed in its catalog. Until then, the library does not refuse it, but a new major version
+  may print definitions differently. A plan may then report changes on a database that did not change.
+- **SQLite**: the tests run on the SQLite that `modernc.org/sqlite` bundles (3.54). `Inspect` needs 3.37 or later,
+  which has `PRAGMA table_list`.
+
 ## Limits
 
 - **Unsupported objects are refused, not ignored.** On PostgreSQL these are foreign tables, tables with inheritance
   other than partitions, the partitions described above; operator family members outside its classes; and text
   search parsers and templates. On SQLite they are virtual tables of modules other than FTS5.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
-- **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
+- **Renames are a drop and an add, in v1.0.0 too.** Nothing tells a rename from a drop and an add, so renaming a
+  table or a column loses its data; `Destructive()` reports the drop.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.
 - **Owners are not compared.** Neither are privileges granted by roles other than the object's owner. Privileges
   granted by the owner are compared: a grant added by hand on the target is revoked.
-- **One PostgreSQL schema at a time.** A dialect manages the objects of the schema you give it.
+- **One PostgreSQL schema at a time.** A dialect reads and changes the objects of the schema you give it, and
+  nothing else.
+  - Your schema may use objects of other schemas, written with their schema's name: a type, a function, the table
+    a foreign key references. They are neither read nor changed, and appear only in the definitions that name them.
+    A plan never creates or drops them, even when nothing in your schema uses them any more.
+  - They must exist in the database where `Desired` runs and in the one you apply the plan to.
+  - Objects of other schemas that depend on yours can make a plan fail (see
+    [What can make a plan fail](#what-can-make-a-plan-fail)).
 - **SQLite compares text.** SQLite keeps no canonical form of expressions, so two that mean the same but are written
   differently (such as a reordered `IN` list) count as a change, and the table is rebuilt. This is safe but can be
   slow on a large table.
