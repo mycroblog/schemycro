@@ -323,7 +323,6 @@ func TestUnsupported(t *testing.T) {
 		{"operator family member", "f", "CREATE OPERATOR FAMILY f USING btree; ALTER OPERATOR FAMILY f USING btree ADD OPERATOR 1 < (integer, bigint)"},
 		{"text search parser", "prs", "CREATE TEXT SEARCH PARSER prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"},
 		{"text search template", "tmpl", "CREATE TEXT SEARCH TEMPLATE tmpl (LEXIZE = dsimple_lexize)"},
-		{"conversion", "conv", "CREATE CONVERSION conv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"},
 		{"table inheritance", "child", "CREATE TABLE parent (a integer); CREATE TABLE child (b integer) INHERITS (parent)"},
 		{"column storage", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET STORAGE EXTERNAL"},
 		{"column compression", "m.a", "CREATE MATERIALIZED VIEW m AS SELECT 'x'::text AS a; ALTER MATERIALIZED VIEW m ALTER COLUMN a SET COMPRESSION pglz"},
@@ -1021,6 +1020,7 @@ CREATE FUNCTION word_in(cstring) RETURNS word LANGUAGE internal IMMUTABLE STRICT
 CREATE FUNCTION word_out(word) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'textout';
 CREATE TYPE word (INPUT = word_in, OUTPUT = word_out, LIKE = text);
 CREATE TYPE shell;
+CREATE CONVERSION conv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;
 CREATE SEQUENCE seq;`
 	targets := map[string]string{
 		"table t": "TABLE t", "column t.a": "COLUMN t.a", "constraint t.t_b": "CONSTRAINT t_b ON t",
@@ -1036,7 +1036,7 @@ CREATE SEQUENCE seq;`
 		"domain pos()":                     "DOMAIN pos", "constraint pos.pos_check": "CONSTRAINT pos_check ON DOMAIN pos",
 		"type pt()": "TYPE pt", "column pt.x": "COLUMN pt.x", "range span()": "TYPE span",
 		"sequence seq()": "SEQUENCE seq", "base type word()": "TYPE word", "word_in(cstring)": "FUNCTION word_in(cstring)",
-		"base type shell()": "TYPE shell",
+		"base type shell()": "TYPE shell", "conversion conv()": "CONVERSION conv",
 	}
 	ctx := t.Context()
 	c := conn(t)

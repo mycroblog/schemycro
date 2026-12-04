@@ -139,6 +139,9 @@ func commentables(s *schemycro.Schema, drops map[string]string) []commentable {
 	for _, c := range s.TextSearchConfigurations {
 		standIn(c.Signature(), "TEXT SEARCH CONFIGURATION "+quoteIdent(c.Name), &c.Comment)
 	}
+	for _, c := range s.Conversions {
+		standIn(c.Signature(), "CONVERSION "+quoteIdent(c.Name), &c.Comment)
+	}
 	for _, d := range s.Domains {
 		name := quoteIdent(d.Name)
 		standIn(d.Signature(), "DOMAIN "+name, &d.Comment)
@@ -249,6 +252,9 @@ SELECT k.key, d.description FROM pg_description d JOIN (
   UNION ALL
   SELECT 'pg_ts_config'::regclass, c.oid, 0, 'text search configuration ' || c.cfgname || '()'
   FROM pg_ts_config c WHERE c.cfgnamespace IN (SELECT oid FROM ns)
+  UNION ALL
+  SELECT 'pg_conversion'::regclass, c.oid, 0, 'conversion ' || c.conname || '()'
+  FROM pg_conversion c WHERE c.connamespace IN (SELECT oid FROM ns)
   UNION ALL
   SELECT 'pg_type'::regclass, t.oid, 0,
     CASE t.typtype WHEN 'd' THEN 'domain ' WHEN 'c' THEN 'type ' WHEN 'e' THEN 'enum ' WHEN 'r' THEN 'range ' ELSE 'base type ' END || t.typname || '()'

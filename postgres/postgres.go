@@ -322,6 +322,9 @@ ORDER BY t.relname, i.relname`, name, func(rows *sql.Rows) error {
 	if err := inspectTextSearch(ctx, q, s); err != nil {
 		return nil, err
 	}
+	if err := inspectConversions(ctx, q, s); err != nil {
+		return nil, err
+	}
 	if err := inspectDomains(ctx, q, s); err != nil {
 		return nil, err
 	}
@@ -460,7 +463,7 @@ func own(alias string) string {
 // unsupported returns an *schemycro.UnsupportedError for the first object of the schema that
 // the library does not handle, other than the members of an extension: partitioned and foreign
 // tables, the members of an operator family that belong to none of its classes, text search
-// parsers and templates, conversions;
+// parsers and templates;
 // tables with inheritance; and columns of materialized views with a storage, compression,
 // statistics target or options other than the default.
 func unsupported(ctx context.Context, q querier, name string) error {
@@ -494,11 +497,6 @@ SELECT kind, object FROM (
   FROM pg_ts_template o JOIN pg_namespace n ON n.oid = o.tmplnamespace
   WHERE n.nspname = $1 AND NOT EXISTS (
     SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_ts_template'::regclass AND x.objid = o.oid AND x.deptype = 'e')
-  UNION ALL
-  SELECT 'conversion', o.conname::text
-  FROM pg_conversion o JOIN pg_namespace n ON n.oid = o.connamespace
-  WHERE n.nspname = $1 AND NOT EXISTS (
-    SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_conversion'::regclass AND x.objid = o.oid AND x.deptype = 'e')
   UNION ALL
   SELECT k.kind, c.relname::text
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,

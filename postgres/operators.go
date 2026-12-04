@@ -158,7 +158,7 @@ type standIns struct {
 }
 
 // withStandIns returns a copy of s whose functions include, for the planner, one function for
-// each sequence, composite type, range type, enum type, base type, domain, operator, operator class and family, and text search dictionary and configuration
+// each sequence, composite type, range type, enum type, base type, conversion, domain, operator, operator class and family, and text search dictionary and configuration
 // of s,
 // with its Signature and what it uses, so that the plan creates each after what it uses and
 // before what uses it, and drops it in the reverse order. Its Returns is what CREATE OR REPLACE
@@ -233,6 +233,9 @@ func withStandIns(s *schemycro.Schema, in standIns) *schemycro.Schema {
 	}
 	for _, d := range s.TextSearchDictionaries {
 		add(d.Signature(), d.Def, "template "+d.Template, []string{d.Def}, "DROP TEXT SEARCH DICTIONARY "+quoteIdent(d.Name), nil)
+	}
+	for _, c := range s.Conversions {
+		add(c.Signature(), c.Def, c.Def, []string{c.Def}, "DROP CONVERSION "+quoteIdent(c.Name), c.Functions)
 	}
 	for _, c := range s.TextSearchConfigurations {
 		create := append([]string{c.Def}, c.Mappings...)

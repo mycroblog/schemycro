@@ -74,6 +74,7 @@ If the schema or the database holds something schemycro does not handle (see [Li
 | Domains, composite types, range types, enum types, base types and shell types | | ✓ |
 | Collations, operators, operator classes and families | | ✓ |
 | Text search dictionaries and configurations | | ✓ |
+| Conversions | | ✓ |
 | Comments on all of the above | | ✓ |
 | Privileges on tables, columns, views, sequences, functions and types | | ✓ |
 
@@ -115,6 +116,7 @@ On PostgreSQL:
 | Collation | | When it changes: the new one is created, its users move to it, and the old one is dropped |
 | Operator, operator class and family | | When it changes, or a function it uses is dropped |
 | Text search dictionary, configuration | When its template or parser stays | Otherwise |
+| Conversion | | When it changes, or its function is dropped |
 | Domain | Default, `NOT NULL`, checks | When its base type or collation changes |
 | Composite type | Attributes added, dropped or changing type | |
 | Range type | | When it changes, or its canonical function does |
@@ -189,6 +191,7 @@ the changes that lose data.
 | Operator family | `AddOperatorFamily`, `DropOperatorFamily` |
 | Text search dictionary | `AddTextSearchDictionary`, `DropTextSearchDictionary`, `ChangeTextSearchDictionary` |
 | Text search configuration | `AddTextSearchConfiguration`, `DropTextSearchConfiguration`, `ChangeTextSearchConfiguration` |
+| Conversion | `AddConversion`, `DropConversion`, `ChangeConversion` |
 | Domain | `AddDomain`, `DropDomain`, `ChangeDomainType`, `ChangeDomainCollation`, `ChangeDomainDefault`, `SetDomainNotNull`, `DropDomainNotNull`, `AddDomainCheck`, `DropDomainCheck`, `ChangeDomainCheck` |
 | Composite type | `AddType`, `DropType`, `AddTypeAttribute`, `DropTypeAttribute`, `ChangeTypeAttribute` |
 | Range type | `AddRange`, `DropRange`, `ChangeRange` |
@@ -206,8 +209,9 @@ and `ChangeEnum` (when a row holds a label that goes).
 ## Limits
 
 - **Unsupported objects are refused, not ignored.** On PostgreSQL these are partitioned, foreign and inheriting
-  tables; operator family members outside its classes; text search parsers and templates; conversions; and
-  non-default column settings (storage, compression, statistics target, options) on materialized views. On SQLite they are virtual tables.
+  tables; operator family members outside its classes; text search parsers and templates; and non-default column
+  settings (storage, compression, statistics target, options) on materialized views. On SQLite they are virtual
+  tables.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
 - **Renames are a drop and an add.** Renaming a table or a column loses its data; `Destructive()` reports it.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.

@@ -141,3 +141,35 @@ func splitOptions(s string) []string {
 	}
 	return out
 }
+
+// inspectConversions reads the conversions the schema creates into s. A function of pg_catalog
+// or of the schema is named bare, others qualified.
+func inspectConversions(ctx context.Context, q querier, s *schemycro.Schema) error {
+	return scan(ctx, q, `
+SELECT c.conname, c.condefault, pg_encoding_to_char(c.conforencoding), pg_encoding_to_char(c.contoencoding),
+       CASE WHEN pn.nspname IN ('pg_catalog', $1) THEN quote_ident(p.proname)
+         ELSE quote_ident(pn.nspname) || '.' || quote_ident(p.proname) END,
+       CASE WHEN pn.nspname = $1 THEN p.proname || '(' || oidvectortypes(p.proargtypes) || ')' ELSE '' END
+FROM pg_conversion c JOIN pg_namespace n ON n.oid = c.connamespace
+JOIN pg_proc p ON p.oid = c.conproc JOIN pg_namespace pn ON pn.oid = p.pronamespace
+WHERE n.nspname = $1 AND NOT EXISTS (
+  SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_conversion'::regclass AND x.objid = c.oid AND x.deptype = 'e')
+ORDER BY 1`, s.Name, func(rows *sql.Rows) error {
+		c := &schemycro.Conversion{}
+		var isDefault bool
+		var from, to, fn, sig string
+		if err := rows.Scan(&c.Name, &isDefault, &from, &to, &fn, &sig); err != nil {
+			return err
+		}
+		c.Def = "CREATE "
+		if isDefault {
+			c.Def += "DEFAULT "
+		}
+		c.Def += "CONVERSION " + quoteIdent(c.Name) + " FOR " + quoteLiteral(from) + " TO " + quoteLiteral(to) + " FROM " + fn
+		if sig != "" {
+			c.Functions = []string{sig}
+		}
+		s.Conversions = append(s.Conversions, c)
+		return nil
+	})
+}

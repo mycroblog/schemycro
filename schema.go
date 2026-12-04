@@ -43,6 +43,9 @@ type Schema struct {
 	// on SQLite. The Functions lists of what uses one, columns of the type or of an array of it
 	// included, hold its Signature.
 	BaseTypes []*BaseType
+	// Conversions are the encoding conversions PostgreSQL's schema creates. They are empty on
+	// SQLite.
+	Conversions []*Conversion
 	// Sequences are the sequences PostgreSQL's schema creates, those of serial columns included.
 	// They are empty on SQLite. The Functions lists of
 	// what uses one, defaults that call nextval on it included, hold its Signature.
@@ -248,6 +251,20 @@ type TextSearchDictionary struct {
 
 // Signature identifies the dictionary, such as "text search dictionary english_stem()".
 func (d *TextSearchDictionary) Signature() string { return "text search dictionary " + d.Name + "()" }
+
+// Conversion is a PostgreSQL encoding conversion (CREATE CONVERSION).
+type Conversion struct {
+	Name string
+	// Def is the CREATE CONVERSION statement that creates it.
+	Def string
+	// Functions lists the signature of its function when the schema has it. Diff ignores it.
+	Functions []string
+	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
+	Comment string
+}
+
+// Signature identifies the conversion, such as "conversion utf8_to_latin1()".
+func (c *Conversion) Signature() string { return "conversion " + c.Name + "()" }
 
 // TextSearchConfiguration is a PostgreSQL text search configuration.
 type TextSearchConfiguration struct {
