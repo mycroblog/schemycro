@@ -1437,3 +1437,67 @@ CREATE TABLE t (id integer PRIMARY KEY, pid integer REFERENCES p, a integer CHEC
 		t.Errorf("did not converge: %v", again.Changes)
 	}
 }
+
+func TestOnlineNotNullOnANull(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	name := schema(t, c, `CREATE TABLE t (id integer, a integer); INSERT INTO t VALUES (1, 1), (2, NULL)`)
+	d := postgres.New(name, postgres.Online(time.Second))
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id integer, a integer NOT NULL)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func() *schemycro.Plan {
+		t.Helper()
+		cur, err := d.Inspect(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.Plan(cur, des)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if err := d.Apply(ctx, c, plan()); err == nil {
+		t.Fatal("Apply set NOT NULL on a column that holds a null")
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := cur.Table("t").Column("a"); a.NotNull || len(cur.Table("t").Constraints) != 1 {
+		t.Fatalf("after the failure: a NOT NULL %v, constraints %v; want a nullable and the check left", a.NotNull, cur.Table("t").Constraints)
+	}
+	exec(t, c, "UPDATE "+name+".t SET a = 0 WHERE a IS NULL")
+	if err := d.Apply(ctx, c, plan()); err != nil {
+		t.Fatal(err)
+	}
+	if again := plan(); len(again.Changes) > 0 {
+		t.Errorf("did not converge: %v", again.Changes)
+	}
+}
+
+func TestOnlinePrimaryKeyComesAfterNotNull(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	d := postgres.New(schema(t, c, `CREATE TABLE t (id integer)`), postgres.Online(time.Second))
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id integer PRIMARY KEY)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ADD PRIMARY KEY USING INDEX would scan the table under its lock to set NOT NULL itself.
+	notNull := slices.IndexFunc(p.AfterCommit, func(s string) bool { return strings.Contains(s, `ALTER COLUMN "id" SET NOT NULL`) })
+	pkey := slices.IndexFunc(p.AfterCommit, func(s string) bool { return strings.Contains(s, "PRIMARY KEY USING INDEX") })
+	if notNull < 0 || pkey < notNull {
+		t.Errorf("after the commit, SET NOT NULL at %d and the primary key at %d:\n%s", notNull, pkey, strings.Join(p.AfterCommit, ";\n"))
+	}
+}

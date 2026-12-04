@@ -118,6 +118,10 @@ What an online plan does differently:
   with `VALIDATE CONSTRAINT` after the commit, which reads them without blocking writes. If rows break one, `Apply`
   returns the error and the constraint stays `NOT VALID`; once the rows are fixed, the next plan adds it again and
   validates it. A constraint you declare `NOT VALID` or `NOT ENFORCED` stays so.
+- **`NOT NULL`** on a column of a table that stays goes through a check: the transaction adds
+  `CHECK (c IS NOT NULL) NOT VALID`; after the commit, the check is validated, then `SET NOT NULL`, which PostgreSQL
+  proves from the check without reading the rows, drops it. A column that becomes an identity column is set
+  `NOT NULL` in the transaction. A primary key comes after its columns are `NOT NULL`.
 - An index that a failed concurrent build left invalid is built again by the next plan.
 
 `Apply` gives the connection back its own `search_path` and `lock_timeout`.
