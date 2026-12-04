@@ -3,7 +3,9 @@
 package schemycro
 
 // Schema is the inspected state of the tables, views and functions of one PostgreSQL schema or
-// one SQLite database, in the canonical form its dialect reads from the catalog.
+// one SQLite database, in the canonical form its dialect reads from the catalog. The text of its
+// definitions (each Def) is the database's own, which may change with its version or the
+// library's; it is for comparing and showing, not for parsing.
 type Schema struct {
 	// Name is the PostgreSQL schema the objects belong to. It is empty on SQLite.
 	Name   string

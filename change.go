@@ -11,6 +11,10 @@ import (
 
 // ChangeKind classifies a change. The kinds are fine enough to decide whether a change can lose
 // data or fail on existing rows without reading the SQL of the plan.
+//
+// A minor version may add kinds, for objects it starts to handle or for changes it starts to
+// tell apart; only a major version renames a kind, removes one, or changes what it means. A
+// caller that decides by kind treats a kind it does not know as one that can lose data.
 type ChangeKind string
 
 // The kinds of change.
@@ -312,7 +316,9 @@ type Change struct {
 	Object string
 	// From and To are the current and the desired value of what changes, where it has one: a
 	// type, a default, an expression, or the definition of a constraint, an index, a view, a
-	// trigger, or a function.
+	// trigger, or a function. They are written as the database gives them back, which may
+	// change from one version of the database or of the library to the next: they are for
+	// people to read, not for callers to parse.
 	From string
 	To   string
 }
