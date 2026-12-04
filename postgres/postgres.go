@@ -245,7 +245,7 @@ SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
        END,
        CASE a.attcompression WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' ELSE '' END,
        COALESCE(a.attstattarget::text, ''),
-       COALESCE((SELECT string_agg(o, E'\n' ORDER BY o COLLATE "C") FROM unnest(a.attoptions) o), '')
+       `+attOptions("a")+`
 FROM pg_attribute a
 JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -468,7 +468,7 @@ SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
        END,
        CASE a.attcompression WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' ELSE '' END,
        COALESCE(a.attstattarget::text, ''),
-       COALESCE((SELECT string_agg(o, E'\n' ORDER BY o COLLATE "C") FROM unnest(a.attoptions) o), '')
+       `+attOptions("a")+`
 FROM pg_attribute a
 JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -516,6 +516,15 @@ ORDER BY 1, 2, 3`, s.Name, func(rows *sql.Rows) error {
 	return err
 }
 
+// attOptions returns the SQL expression of the options of the column a, an alias of
+// pg_attribute, sorted and joined by newlines, without the internal options PostgreSQL keeps
+// there itself, prefixed pg_: pg_attver, from 17.12, 18.7 and 19, differs between two databases
+// built from the same DDL.
+func attOptions(a string) string {
+	return `COALESCE((SELECT string_agg(o, E'\n' ORDER BY o COLLATE "C") FROM unnest(` + a + `.attoptions) o
+         WHERE o NOT LIKE 'pg\_%'), '')`
+}
+
 // indexDef returns the CREATE INDEX statement def, as pg_get_indexdef writes it, without the
 // schema qualifier that it puts on the table whatever the search path, and without ONLY, which
 // it writes for the index of a partitioned table and which would leave its partitions without
@@ -548,7 +557,7 @@ WITH parts AS MATERIALIZED (
   SELECT c.relname || '.' || a.attname AS object, a.attrelid, a.attnum, pa.attrelid AS parent, pa.attnum AS parentnum,
          a.attnotnull <> pa.attnotnull OR a.attstorage <> pa.attstorage
          OR a.attcompression <> pa.attcompression OR a.attstattarget IS DISTINCT FROM pa.attstattarget
-         OR a.attoptions IS DISTINCT FROM pa.attoptions AS differs
+         OR `+attOptions("a")+` <> `+attOptions("pa")+` AS differs
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_inherits h ON h.inhrelid = c.oid
   JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
   JOIN pg_attribute pa ON pa.attrelid = h.inhparent AND pa.attname = a.attname
