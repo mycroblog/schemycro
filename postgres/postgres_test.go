@@ -1640,3 +1640,67 @@ func TestPartitionedTableColumnsDependOnTheirTypes(t *testing.T) {
 		t.Errorf("DependsOn of p.d = %q, want %q as t.d", got, want)
 	}
 }
+
+func TestReferencesToOtherSchemas(t *testing.T) {
+	ctx := t.Context()
+	c := conn(t)
+	other := schema(t, c, `CREATE TYPE mood AS ENUM ('a', 'b');
+		CREATE FUNCTION f() RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1';
+		CREATE TABLE r (id integer PRIMARY KEY)`)
+	before, err := postgres.New(other).Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The managed schema's table uses a type, a function and a table of the other schema. The
+	// plan drops the column of the type, adds another, and changes the default.
+	d := postgres.New(schema(t, c, `CREATE TABLE t (id integer PRIMARY KEY, m `+other+`.mood,
+		d integer DEFAULT `+other+`.f(), rid integer REFERENCES `+other+`.r)`))
+	des, err := d.Desired(ctx, c, `CREATE TABLE t (id integer PRIMARY KEY, d integer DEFAULT `+other+`.f() + 1,
+		rid integer REFERENCES `+other+`.r, e `+other+`.mood)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inspect reads the managed schema alone: the objects of the other schema appear only in
+	// the definitions that name them.
+	if len(cur.Tables) != 1 || len(cur.Enums) != 0 || len(cur.Functions) != 0 {
+		t.Errorf("Inspect read %d tables, %d enums, %d functions; want the table t alone",
+			len(cur.Tables), len(cur.Enums), len(cur.Functions))
+	}
+	if col := cur.Table("t").Column("m"); col == nil || col.Type != other+".mood" {
+		t.Errorf("column m = %+v, want the type %s.mood", col, other)
+	}
+	p, err := d.Plan(cur, des)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []schemycro.ChangeKind
+	for _, ch := range p.Changes {
+		kinds = append(kinds, ch.Kind)
+	}
+	slices.Sort(kinds)
+	if want := []schemycro.ChangeKind{schemycro.AddColumn, schemycro.ChangeColumnDefault, schemycro.DropColumn}; !slices.Equal(kinds, want) {
+		t.Errorf("kinds %q, want %q", kinds, want)
+	}
+	if err := d.Apply(ctx, c, p); err != nil {
+		t.Fatalf("apply: %v\n%s", err, strings.Join(p.Statements, ";\n"))
+	}
+	after, err := d.Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := d.Diff(after, des); len(again) > 0 {
+		t.Errorf("second diff: %v", again)
+	}
+	// The other schema is not changed.
+	otherAfter, err := postgres.New(other).Inspect(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := schemycro.Diff(before, otherAfter); len(diff) > 0 {
+		t.Errorf("the other schema changed: %v", diff)
+	}
+}
