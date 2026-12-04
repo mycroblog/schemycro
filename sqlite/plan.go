@@ -26,10 +26,14 @@ import (
 // drops, before the other statements, and creates them again after them. A trigger that changes
 // is dropped and created too, as is one whose table is rebuilt or whose view is created again.
 //
+// A virtual table that changes is dropped and created again (see virtualTables), and the views
+// and triggers that name it with it.
+//
 // The statements run in this order: drop those triggers; drop the views that go or change and
 // those that read a table that is rebuilt or goes, dependents first; drop the indexes that
-// change or go, drop the tables that go; create, rebuild, and add columns to tables; create the
-// indexes; create the views, each after the views it reads; then create the triggers.
+// change or go, drop the tables and the virtual tables that go or change; create, rebuild, and
+// add columns to tables; create the virtual tables; create the indexes; create the views, each
+// after the views it reads; then create the triggers.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	changes := schemycro.Diff(cur, des)
 	byTable := map[string][]schemycro.Change{}
@@ -40,7 +44,8 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 		case schemycro.DropView, schemycro.ChangeView:
 			gone[c.Table] = true
 			continue
-		case schemycro.AddView, schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger:
+		case schemycro.AddView, schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger,
+			schemycro.AddVirtualTable, schemycro.DropVirtualTable, schemycro.ChangeVirtualTable:
 			continue
 		}
 		if _, ok := byTable[c.Table]; !ok {
@@ -103,9 +108,13 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 			}
 		}
 	}
+	dropVirtual, createVirtual, reads := virtualTables(cur, des, changes, replaced)
+	for _, t := range reads {
+		blocking[t] = true
+	}
 	dropViews, createViews := views(cur, des, gone, replaced)
 	dropTriggers, createTriggers := triggers(cur, des, replaced, gone)
-	stmts := slices.Concat(dropTriggers, dropViews, dropIdx, dropTables, tables, addIdx, createViews, createTriggers)
+	stmts := slices.Concat(dropTriggers, dropViews, dropIdx, dropTables, dropVirtual, tables, createVirtual, addIdx, createViews, createTriggers)
 	return &schemycro.Plan{Changes: changes, Statements: stmts, Blocking: slices.Sorted(maps.Keys(blocking))}, nil
 }
 
@@ -207,7 +216,26 @@ func addable(dt *schemycro.Table, c *schemycro.Column) bool {
 	return true
 }
 
-// rebuildTable returns the statements that rebuild the table ct as dt.
+// rowidName returns the name by which the rebuild of ct as dt copies the rowid of each row, so
+// that the rows keep it, as an FTS5 table whose content table it is indexes the rows by it: the
+// first of rowid, _rowid_ and oid that names no column. It is "" when either table is WITHOUT
+// ROWID, or when columns take all three names.
+func rowidName(ct, dt *schemycro.Table) string {
+	for _, t := range []*schemycro.Table{ct, dt} {
+		if slices.Contains(strings.Split(t.Options, ", "), "without rowid") {
+			return ""
+		}
+	}
+	for _, name := range []string{"rowid", "_rowid_", "oid"} {
+		if ct.Column(name) == nil && dt.Column(name) == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+// rebuildTable returns the statements that rebuild the table ct as dt, keeping the rowid of
+// each row (see rowidName).
 func rebuildTable(ct, dt *schemycro.Table) ([]string, error) {
 	tmp := "schemycro_new_" + dt.Name
 	parsed, err := parseCreateTable(dt.SQL)
@@ -216,6 +244,9 @@ func rebuildTable(ct, dt *schemycro.Table) ([]string, error) {
 	}
 	create := dt.SQL[:parsed.name.start] + quoteIdent(tmp) + dt.SQL[parsed.name.end:]
 	var cols []string
+	if rowid := rowidName(ct, dt); rowid != "" {
+		cols = append(cols, rowid)
+	}
 	for _, c := range dt.Columns {
 		if ct.Column(c.Name) != nil && c.Generated == "" {
 			cols = append(cols, quoteIdent(c.Name))

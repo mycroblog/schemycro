@@ -13,7 +13,10 @@ import (
 )
 
 func TestDestructive(t *testing.T) {
-	destructive := []schemycro.ChangeKind{schemycro.DropTable, schemycro.DropColumn, schemycro.DropTypeAttribute}
+	destructive := []schemycro.ChangeKind{
+		schemycro.DropTable, schemycro.DropColumn, schemycro.DropTypeAttribute,
+		schemycro.DropVirtualTable, schemycro.ChangeVirtualTable,
+	}
 	for _, k := range []schemycro.ChangeKind{
 		schemycro.AddTable, schemycro.DropTable, schemycro.ChangeTableOptions,
 		schemycro.AddColumn, schemycro.AddNotNullColumn, schemycro.DropColumn,
@@ -51,6 +54,7 @@ func TestDestructive(t *testing.T) {
 		schemycro.AddTrigger, schemycro.DropTrigger, schemycro.ChangeTrigger, schemycro.ChangeTriggerEnabled,
 		schemycro.AddFunction, schemycro.DropFunction, schemycro.ChangeFunction,
 		schemycro.AttachPartition, schemycro.DetachPartition,
+		schemycro.AddVirtualTable, schemycro.DropVirtualTable, schemycro.ChangeVirtualTable,
 	} {
 		want := slices.Contains(destructive, k)
 		if got := (schemycro.Change{Kind: k, Table: "t"}).Destructive(); got != want {

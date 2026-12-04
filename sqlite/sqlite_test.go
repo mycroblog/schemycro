@@ -280,7 +280,8 @@ CREATE TRIGGER v_del INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE id = old.i
 
 func TestUnsupported(t *testing.T) {
 	for _, tc := range []struct{ kind, name, ddl string }{
-		{"virtual table", "v", "CREATE VIRTUAL TABLE v USING fts5(a)"},
+		{"rtree virtual table", "v", "CREATE VIRTUAL TABLE v USING rtree(id, minx, maxx)"},
+		{"fts5vocab virtual table", "v", "CREATE VIRTUAL TABLE f USING fts5(a); CREATE VIRTUAL TABLE v USING fts5vocab(f, 'row')"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			var u *schemycro.UnsupportedError
@@ -366,6 +367,11 @@ func TestBlocking(t *testing.T) {
 		{"column", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer, b integer)", nil},
 		{"column with a check", "CREATE TABLE t (a integer)", "CREATE TABLE t (a integer, b integer CHECK (b > 0))", []string{"t"}},
 		{"new table", "", "CREATE TABLE t (a integer); CREATE INDEX t_a ON t (a)", nil},
+		{"FTS5 table with an external content table", "CREATE TABLE t (a text)",
+			"CREATE TABLE t (a text); CREATE VIRTUAL TABLE f USING fts5(a, content=t)", []string{"t"}},
+		{"FTS5 table with an external content table named by a string", "CREATE TABLE t (a text)",
+			"CREATE TABLE t (a text); CREATE VIRTUAL TABLE f USING fts5(a, content='t')", []string{"t"}},
+		{"FTS5 table", "", "CREATE VIRTUAL TABLE f USING fts5(a)", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := open(t, tc.from)
@@ -377,5 +383,26 @@ func TestBlocking(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestInspectVirtualTable(t *testing.T) {
+	c := open(t, `CREATE TABLE doc (id INTEGER PRIMARY KEY, body TEXT);
+		CREATE VIRTUAL TABLE "Doc FTS" USING FTS5(Body, content = 'doc', content_rowid=id, tokenize = "porter unicode61")`)
+	s, err := sqlite.New().Inspect(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shadow tables of the virtual tables are not tables.
+	if len(s.Tables) != 1 || s.Tables[0].Name != "doc" {
+		t.Errorf("tables %v, want doc alone", s.Tables)
+	}
+	v := s.VirtualTable("Doc FTS")
+	if v == nil {
+		t.Fatalf("no virtual table Doc FTS in %v", s.VirtualTables)
+	}
+	want := []string{"body", "content = 'doc'", "content_rowid = id", `tokenize = "porter unicode61"`}
+	if v.Module != "fts5" || !slices.Equal(v.Arguments, want) {
+		t.Errorf("module %q, arguments %q; want fts5, %q", v.Module, v.Arguments, want)
 	}
 }

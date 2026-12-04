@@ -108,8 +108,15 @@ ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name`)
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
+	shadow, err := shadowTables(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
 	s := &schemycro.Schema{}
 	for _, o := range objects {
+		if shadow[o.table] {
+			continue // a table that a virtual table holds its rows in, or an index of it
+		}
 		switch o.typ {
 		case "table":
 			ts, err := tokenize(o.sql)
@@ -117,7 +124,12 @@ ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name`)
 				return nil, fmt.Errorf("table %s: %w", o.name, err)
 			}
 			if len(ts) > 1 && ts[1].is("virtual") {
-				return nil, &schemycro.UnsupportedError{Kind: "virtual table", Name: o.name}
+				v, err := parseVirtualTable(o.name, o.sql)
+				if err != nil {
+					return nil, fmt.Errorf("virtual table %s: %w", o.name, err)
+				}
+				s.VirtualTables = append(s.VirtualTables, v)
+				continue
 			}
 			t, err := parseTable(o.name, o.sql)
 			if err != nil {
@@ -172,7 +184,8 @@ ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name`)
 	return s, nil
 }
 
-// uses returns the tables and views of s other than self that the statement sql names, sorted.
+// uses returns the tables, virtual tables and views of s other than self that the statement sql
+// names, sorted.
 // SQLite records no dependencies, so any identifier that is the name of one counts, qualified by
 // a schema or not, even where it names a column.
 func uses(s *schemycro.Schema, sql, self string) ([]schemycro.Use, error) {
@@ -194,9 +207,12 @@ func uses(s *schemycro.Schema, sql, self string) ([]schemycro.Use, error) {
 		}
 	}
 	var out []schemycro.Use
-	relations := make([]string, 0, len(s.Tables)+len(s.Views))
+	relations := make([]string, 0, len(s.Tables)+len(s.VirtualTables)+len(s.Views))
 	for _, t := range s.Tables {
 		relations = append(relations, t.Name)
+	}
+	for _, v := range s.VirtualTables {
+		relations = append(relations, v.Name)
 	}
 	for _, w := range s.Views {
 		relations = append(relations, w.Name)

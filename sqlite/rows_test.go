@@ -5,6 +5,8 @@ package sqlite_test
 import (
 	"database/sql"
 	"errors"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -167,4 +169,64 @@ func TestRowsViolatingChangesRollBack(t *testing.T) {
 			wantRows(t, c, "SELECT id FROM kept", "k")
 		})
 	}
+}
+
+func TestRowsFTS5StaysInStepWithItsContent(t *testing.T) {
+	dir := os.DirFS("../internal/cases/testdata/virtual-tables")
+	read := func(name string) string {
+		b, err := fs.ReadFile(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	c := open(t, read("sqlite.from.sql")+read("sqlite.rows.sql"))
+	converge(t, c, read("sqlite.to.sql"))
+	// integrity-check fails on an index that does not hold what its content table does.
+	check := func() {
+		t.Helper()
+		for _, v := range []string{"doc_fts", "note_fts", "tag_fts", "keep"} {
+			exec(t, c, "INSERT INTO "+v+"("+v+", rank) VALUES ('integrity-check', 1)")
+		}
+	}
+	check()
+	// doc_fts is filled again, with its new tokenizer.
+	wantRows(t, c, "SELECT rowid FROM doc_fts WHERE doc_fts MATCH 'bodies' ORDER BY rowid", "1", "2")
+	// note keeps the rowids note_fts indexes it by.
+	wantRows(t, c, "SELECT rowid, text FROM note ORDER BY rowid", "3|one", "9|three")
+	wantRows(t, c, "SELECT rowid FROM note_fts WHERE note_fts MATCH 'three'", "9")
+	wantRows(t, c, "SELECT rowid FROM tag_fts WHERE tag_fts MATCH 'red'", "1")
+	wantRows(t, c, "SELECT a, b FROM keep WHERE keep MATCH 'kept'", "kept|as is")
+	// The triggers keep the indexes in step.
+	exec(t, c, "UPDATE doc SET title = 'gamma' WHERE id = 1")
+	exec(t, c, "DELETE FROM note WHERE rowid = 9")
+	exec(t, c, "INSERT INTO tag VALUES ('green')")
+	check()
+	wantRows(t, c, "SELECT rowid FROM doc_fts WHERE doc_fts MATCH 'gamma'", "1")
+	wantRows(t, c, "SELECT rowid FROM doc_fts WHERE doc_fts MATCH 'alpha'")
+	wantRows(t, c, "SELECT rowid FROM note_fts WHERE note_fts MATCH 'three'")
+	wantRows(t, c, "SELECT rowid FROM tag_fts WHERE tag_fts MATCH 'green'", "3")
+}
+
+func TestRowsRebuildKeepsRowids(t *testing.T) {
+	c := open(t, `
+		CREATE TABLE plain (a TEXT);
+		CREATE TABLE named ("rowid" TEXT, a TEXT);
+		CREATE TABLE all3 ("rowid" TEXT, "_rowid_" TEXT, "oid" TEXT, a TEXT);
+		CREATE TABLE norowid (k TEXT PRIMARY KEY, a TEXT) WITHOUT ROWID;
+		INSERT INTO plain (rowid, a) VALUES (3, 'x'), (7, 'y');
+		INSERT INTO named (_rowid_, "rowid", a) VALUES (4, 'r', 'x'), (8, 's', 'y');
+		INSERT INTO all3 VALUES ('r', 'u', 'o', 'x');
+		INSERT INTO norowid VALUES ('k', 'x')`)
+	// Each table is rebuilt for a new check. A rowid table keeps its rowids, by the first of
+	// rowid, _rowid_ and oid that no column takes.
+	converge(t, c, `
+		CREATE TABLE plain (a TEXT CHECK (a <> ''));
+		CREATE TABLE named ("rowid" TEXT, a TEXT CHECK (a <> ''));
+		CREATE TABLE all3 ("rowid" TEXT, "_rowid_" TEXT, "oid" TEXT, a TEXT CHECK (a <> ''));
+		CREATE TABLE norowid (k TEXT PRIMARY KEY, a TEXT CHECK (a <> '')) WITHOUT ROWID`)
+	wantRows(t, c, "SELECT rowid, a FROM plain ORDER BY a", "3|x", "7|y")
+	wantRows(t, c, `SELECT _rowid_, "rowid", a FROM named ORDER BY a`, "4|r|x", "8|s|y")
+	wantRows(t, c, `SELECT "rowid", "_rowid_", "oid", a FROM all3`, "r|u|o|x")
+	wantRows(t, c, "SELECT k, a FROM norowid", "k|x")
 }

@@ -13,6 +13,10 @@ type Schema struct {
 	Name   string
 	Tables []*Table
 	Views  []*View
+	// VirtualTables are SQLite's virtual tables, of the FTS5 module. They are empty on
+	// PostgreSQL. The tables their module creates to hold their rows (shadow tables) are not
+	// among Tables.
+	VirtualTables []*VirtualTable
 	// MaterializedViews are PostgreSQL's materialized views. They are empty on SQLite.
 	MaterializedViews []*MaterializedView
 	// Functions are PostgreSQL's functions and procedures. They are empty on SQLite.
@@ -372,6 +376,16 @@ func (s *Schema) View(name string) *View {
 	return nil
 }
 
+// VirtualTable returns the virtual table named name, or nil.
+func (s *Schema) VirtualTable(name string) *VirtualTable {
+	for _, v := range s.VirtualTables {
+		if v.Name == name {
+			return v
+		}
+	}
+	return nil
+}
+
 // MaterializedView returns the materialized view named name, or nil.
 func (s *Schema) MaterializedView(name string) *MaterializedView {
 	for _, m := range s.MaterializedViews {
@@ -599,6 +613,21 @@ type Index struct {
 	DependsOn []string
 	// Comment is, on PostgreSQL, its comment (COMMENT ON), or empty.
 	Comment string
+}
+
+// VirtualTable is a SQLite virtual table: CREATE VIRTUAL TABLE name USING module(arguments).
+type VirtualTable struct {
+	Name string
+	// Module is the module that implements the table, such as "fts5".
+	Module string
+	// Arguments are the module's arguments, normalized, such as "title" or
+	// "content='doc'".
+	Arguments []string
+	// Def is the normalized statement, which Diff compares.
+	Def string
+	// SQL is the CREATE VIRTUAL TABLE statement as stored in sqlite_schema, used to create the
+	// table.
+	SQL string
 }
 
 // View is a view, with its triggers.
