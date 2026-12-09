@@ -38,7 +38,13 @@ type Dialect interface {
 	// Inspect reads the current schema of the database conn is connected to. It returns an
 	// *UnsupportedError for a schema object the library does not handle.
 	Inspect(ctx context.Context, conn *sql.Conn) (*Schema, error)
-	// Diff lists the changes that turn current into desired.
+	// Diff lists the changes that turn current into desired, sorted by table, then by object,
+	// then by kind, so that the order does not depend on the order of the catalog. Tables,
+	// views and columns are matched by name, functions by signature, constraints by
+	// Constraint.Key, and indexes and triggers by name within their table or view. A table
+	// that is added or dropped is one change, without its columns, constraints, indexes or
+	// triggers, and so is a view or a materialized view. A view or a materialized view changes
+	// when its query or its options do, and a function or a trigger when its definition does.
 	Diff(current, desired *Schema) []Change
 	// Plan returns the changes that turn current into desired and the statements that make
 	// them.

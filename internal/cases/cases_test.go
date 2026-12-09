@@ -31,6 +31,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 	"github.com/mycroblog/schemycro/postgres"
 	"github.com/mycroblog/schemycro/sqlite"
 )
@@ -246,8 +247,8 @@ func (c testCase) run(t *testing.T, db databases) {
 	if err != nil {
 		t.Fatalf("inspect fresh: %v", err)
 	}
-	if diff := schemycro.Diff(after, fresh); len(diff) > 0 {
-		t.Errorf("the catalog differs from %s applied from empty:\n%s", c.toFile, lines(diff))
+	if left := diff.Changes(after, fresh); len(left) > 0 {
+		t.Errorf("the catalog differs from %s applied from empty:\n%s", c.toFile, lines(left))
 	}
 	if again := db.d.Diff(after, des); len(again) > 0 {
 		t.Errorf("the second diff is not empty:\n%s", lines(again))

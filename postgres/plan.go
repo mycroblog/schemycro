@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 )
 
 // Plan implements schemycro.Dialect. First, each collation that changes is renamed, and the new
@@ -65,7 +66,7 @@ import (
 // A changed primary key or unique constraint that foreign keys reference is thus dropped and
 // recreated between the drop and the re-creation of those foreign keys.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
-	changes := schemycro.Diff(cur, des)
+	changes := diff.Changes(cur, des)
 	cur, renamedTables, err := renameRecreated(cur, changes)
 	if err != nil {
 		return nil, err
@@ -90,7 +91,7 @@ func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
 	}
 	p := planner{
 		online: d.online, goneColls: append(goneColls, slices.Collect(maps.Values(renamed))...),
-		cur: pc, des: pd, changes: schemycro.Diff(pc, pd),
+		cur: pc, des: pd, changes: diff.Changes(pc, pd),
 		standIns: in, inPlace: alterTextSearch(cur, des), pseudo: map[string]*schemycro.Function{},
 	}
 	maps.Copy(p.inPlace, alterSequences(cur, des))

@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 	"github.com/mycroblog/schemycro/sqlite"
 )
 
@@ -334,8 +335,8 @@ func TestSQLText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := schemycro.Diff(s, s2); len(diff) > 0 {
-		t.Errorf("the same table written differently differs: %v", diff)
+	if left := diff.Changes(s, s2); len(left) > 0 {
+		t.Errorf("the same table written differently differs: %v", left)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mycroblog/schemycro"
 	"github.com/mycroblog/schemycro/internal/deporder"
+	"github.com/mycroblog/schemycro/internal/diff"
 )
 
 // Plan implements schemycro.Dialect. A table whose only changes are new columns that ALTER TABLE
@@ -35,7 +36,7 @@ import (
 // add columns to tables; create the virtual tables; create the indexes; create the views, each
 // after the views it reads; then create the triggers.
 func (d *Dialect) Plan(cur, des *schemycro.Schema) (*schemycro.Plan, error) {
-	changes := schemycro.Diff(cur, des)
+	changes := diff.Changes(cur, des)
 	byTable := map[string][]schemycro.Change{}
 	var order []string
 	gone := map[string]bool{}
