@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package postgres is the PostgreSQL dialect of schemycro, for PostgreSQL 18.
+// Package postgres is the PostgreSQL dialect of schemycro, for the versions of PostgreSQL that
+// the README lists.
 //
 // It reads pg_catalog in canonical form (format_type, pg_get_expr, pg_get_constraintdef,
 // pg_get_indexdef) with the search path set to the inspected schema, so that the names of its

@@ -308,12 +308,12 @@ func TestDiffFunctions(t *testing.T) {
 }
 
 func TestUnsupportedError(t *testing.T) {
-	err := fmt.Errorf("inspect: %w", &schemycro.UnsupportedError{Kind: "view", Name: "v"})
+	err := fmt.Errorf("inspect: %w", &schemycro.UnsupportedError{Kind: "foreign table", Name: "v"})
 	var u *schemycro.UnsupportedError
-	if !errors.As(err, &u) || u.Name != "v" || u.Kind != "view" {
+	if !errors.As(err, &u) || u.Name != "v" || u.Kind != "foreign table" {
 		t.Fatalf("errors.As(%v) = %v", err, u)
 	}
-	if got, want := u.Error(), "schemycro: view v is not supported"; got != want {
+	if got, want := u.Error(), "schemycro: foreign table v is not supported"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
