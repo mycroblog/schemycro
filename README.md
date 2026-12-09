@@ -15,6 +15,15 @@ changes, and applies them.
 - **A plan applies in one transaction.** If any statement fails, nothing changes.
 - **No cgo, no driver.** It uses `database/sql`; you pick the driver.
 
+### Is it for you?
+
+schemycro is a Go library, not a command. It suits a Go program that keeps its database's schema in step with its
+code, such as an application that brings its database to the schema it ships with when it deploys or starts.
+
+Another tool fits better if you want a command line tool, a migration history to review and replay, data migrations
+(schemycro changes the schema and keeps rows, but does not move or transform them), or a database other than SQLite and
+PostgreSQL.
+
 ## Install
 
 ```sh
@@ -41,6 +50,10 @@ for _, c := range plan.Changes {
 }
 err = d.Apply(ctx, conn, plan)
 ```
+
+The examples of the [`sqlite`](https://pkg.go.dev/github.com/mycroblog/schemycro/sqlite#example-package) and
+[`postgres`](https://pkg.go.dev/github.com/mycroblog/schemycro/postgres#example-package) packages run this from opening
+the databases with a driver to `Apply`.
 
 `plan.Statements` (and, for an [online plan](#online-plans-postgresql), `plan.AfterCommit`) hold the SQL that `Apply`
 runs, so you can print it for a dry run.
@@ -98,6 +111,17 @@ If the schema or the database holds something schemycro does not handle (see [Li
 On SQLite, `conn` must be the only connection writing to the database. `Apply` turns `foreign_keys` off around the
 transaction (SQLite requires this to rebuild tables) and turns it back on. Before committing, it runs
 `PRAGMA foreign_key_check` and rolls back if the plan added violations.
+
+### Several processes at once
+
+`Apply` does not stop two processes from applying plans at the same time, such as instances of an application that
+start together. Each plans from the database as it inspected it, so the plans that run after another one find it
+changed: they usually fail and roll back, and nothing promises that they do. Make them take turns, from `Inspect` to
+`Apply`:
+
+- **PostgreSQL**: hold a session advisory lock (`pg_advisory_lock`) on the connection you inspect and apply with, as
+  the example of the `postgres` package does.
+- **SQLite**: `conn` must be the only connection writing to the database (see above), so run them one at a time.
 
 ### Online plans (PostgreSQL)
 
