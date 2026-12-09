@@ -6,7 +6,8 @@
 // plan makes, one per line), and optionally postgres.since (the first major version of
 // PostgreSQL whose syntax the case uses; it is skipped on earlier ones). For each, it applies from on an empty database, inserts the rows,
 // plans and applies to, and checks that the catalog equals to applied from empty and that a
-// second diff is empty. It fails if a kind of change that a dialect produces appears in no case.
+// second diff is empty. It fails if a kind of change that a dialect produces appears in no case,
+// or if a page of docs/gallery, which shows the plans, is out of date (see gallery).
 //
 // PostgreSQL runs when SCHEMYCRO_PG_URL is set.
 package cases_test
@@ -205,7 +206,8 @@ type databases struct {
 	target, fresh, dev *sql.Conn
 }
 
-func (c testCase) run(t *testing.T, db databases) {
+// run plans and applies the case, checks the result, and returns the plan.
+func (c testCase) run(t *testing.T, db databases) *schemycro.Plan {
 	t.Helper()
 	ctx := t.Context()
 	des, err := db.d.Desired(ctx, db.dev, c.to)
@@ -253,6 +255,7 @@ func (c testCase) run(t *testing.T, db databases) {
 	if again := db.d.Diff(after, des); len(again) > 0 {
 		t.Errorf("the second diff is not empty:\n%s", lines(again))
 	}
+	return p
 }
 
 func lines(cs []schemycro.Change) string {
@@ -266,6 +269,7 @@ func lines(cs []schemycro.Change) string {
 func TestSQLite(t *testing.T) {
 	cases := load(t, "sqlite")
 	coverage(t, cases, without(allKinds, postgresOnly))
+	g := newGallery(t, "sqlite.md", sqliteGallery, len(cases), nil)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -287,10 +291,10 @@ func TestSQLite(t *testing.T) {
 				return conn
 			}
 			d := sqlite.New()
-			c.run(t, databases{
+			g.add(c, c.run(t, databases{
 				d: d, freshDialect: d,
 				target: open(c.from + "\n" + c.rows), fresh: open(c.to), dev: open(""),
-			})
+			}))
 		})
 	}
 }
@@ -298,17 +302,20 @@ func TestSQLite(t *testing.T) {
 func TestPostgres(t *testing.T) {
 	cases := load(t, "postgres")
 	coverage(t, cases, without(allKinds, sqliteOnly))
-	runPostgres(t, cases)
+	runPostgres(t, cases, "postgres.md", postgresGallery, nil)
 }
 
 // TestPostgresOnline runs the cases with online plans (see postgres.Online).
 func TestPostgresOnline(t *testing.T) {
-	runPostgres(t, load(t, "postgres"), postgres.Online(time.Minute))
+	runPostgres(t, load(t, "postgres"), "postgres-online.md", onlineGallery, func(p *schemycro.Plan) bool {
+		return len(p.AfterCommit) > 0
+	}, postgres.Online(time.Minute))
 }
 
 // runPostgres runs cases on the database of SCHEMYCRO_PG_URL, with the target's dialect made
-// with opts.
-func runPostgres(t *testing.T, cases []testCase, opts ...postgres.Option) {
+// with opts. On the PostgreSQL version of the gallery, it checks the gallery page file, with
+// intro, of the plans that keep accepts (all if keep is nil).
+func runPostgres(t *testing.T, cases []testCase, file, intro string, keep func(*schemycro.Plan) bool, opts ...postgres.Option) {
 	t.Helper()
 	url := os.Getenv("SCHEMYCRO_PG_URL")
 	if url == "" {
@@ -322,6 +329,10 @@ func runPostgres(t *testing.T, cases []testCase, opts ...postgres.Option) {
 	var version int
 	if err := pool.QueryRowContext(t.Context(), "SELECT current_setting('server_version_num')::integer").Scan(&version); err != nil {
 		t.Fatal(err)
+	}
+	var g *gallery
+	if version/10000 == galleryPostgres {
+		g = newGallery(t, file, intro, len(cases), keep)
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -354,11 +365,14 @@ func runPostgres(t *testing.T, cases []testCase, opts ...postgres.Option) {
 			}
 			target, fresh := conn(), conn()
 			targetSchema, freshSchema := schema(target, c.from+"\n"+c.rows), schema(fresh, c.to)
-			c.run(t, databases{
+			p := c.run(t, databases{
 				d:            postgres.New(targetSchema, opts...),
 				freshDialect: postgres.New(freshSchema),
 				target:       target, fresh: fresh, dev: conn(),
 			})
+			if g != nil {
+				g.add(c, p)
+			}
 		})
 	}
 }

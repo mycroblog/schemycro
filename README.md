@@ -55,6 +55,10 @@ The examples of the [`sqlite`](https://pkg.go.dev/github.com/mycroblog/schemycro
 [`postgres`](https://pkg.go.dev/github.com/mycroblog/schemycro/postgres#example-package) packages run this from opening
 the databases with a driver to `Apply`.
 
+The gallery shows the plans for each case of the test corpus, from the schema before and after to the statements and
+what they lock: [SQLite](docs/gallery/sqlite.md), [PostgreSQL](docs/gallery/postgres.md), and
+[online plans of PostgreSQL](docs/gallery/postgres-online.md).
+
 `plan.Statements` (and, for an [online plan](#online-plans-postgresql), `plan.AfterCommit`) hold the SQL that `Apply`
 runs, so you can print it for a dry run.
 
