@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 	"github.com/mycroblog/schemycro/postgres"
 )
 
@@ -51,7 +52,7 @@ CREATE SEQUENCE seq`
 		t.Fatalf("Desired: %v", err)
 	}
 	read := map[string]bool{}
-	for _, ch := range schemycro.Diff(cur, des) {
+	for _, ch := range diff.Changes(cur, des) {
 		if ch.Kind == schemycro.ChangePrivileges {
 			read[ch.Object] = true
 		}

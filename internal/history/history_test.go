@@ -29,6 +29,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 	"github.com/mycroblog/schemycro/postgres"
 	"github.com/mycroblog/schemycro/sqlite"
 )
@@ -233,8 +234,8 @@ func (p pair) check(ctx context.Context, ddl string) error {
 	if err != nil {
 		return fmt.Errorf("inspect fresh: %w", err)
 	}
-	if diff := schemycro.Diff(after, fresh); len(diff) > 0 {
-		return fmt.Errorf("the catalog differs from the new schema applied from empty:\n%s", lines(diff))
+	if left := diff.Changes(after, fresh); len(left) > 0 {
+		return fmt.Errorf("the catalog differs from the new schema applied from empty:\n%s", lines(left))
 	}
 	if again := p.d.Diff(after, des); len(again) > 0 {
 		return fmt.Errorf("the second diff is not empty:\n%s", lines(again))

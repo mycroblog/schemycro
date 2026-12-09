@@ -17,6 +17,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 	"github.com/mycroblog/schemycro/postgres"
 )
 
@@ -128,8 +129,8 @@ func converge(t *testing.T, from, to string, kinds ...schemycro.ChangeKind) *sch
 	if err != nil {
 		t.Fatalf("inspect fresh: %v", err)
 	}
-	if diff := schemycro.Diff(after, fresh); len(diff) > 0 {
-		t.Errorf("differs from the schema created from empty: %v", diff)
+	if left := diff.Changes(after, fresh); len(left) > 0 {
+		t.Errorf("differs from the schema created from empty: %v", left)
 	}
 	noScratchSchemas(t, c)
 	return p
@@ -205,8 +206,8 @@ func TestFailingApplyChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := schemycro.Diff(before, after); len(diff) > 0 {
-		t.Errorf("a failed apply changed the schema: %v", diff)
+	if left := diff.Changes(before, after); len(left) > 0 {
+		t.Errorf("a failed apply changed the schema: %v", left)
 	}
 	noScratchSchemas(t, c)
 }
@@ -282,8 +283,8 @@ func TestEnumLabelHeldByARow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := schemycro.Diff(before, after); len(diff) > 0 {
-		t.Errorf("a failed apply changed the schema: %v", diff)
+	if left := diff.Changes(before, after); len(left) > 0 {
+		t.Errorf("a failed apply changed the schema: %v", left)
 	}
 	var m string
 	if err := c.QueryRowContext(ctx, "SELECT m::text FROM "+name+".t").Scan(&m); err != nil {
@@ -880,7 +881,7 @@ func TestRangeTypeChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Desired: %v", err)
 		}
-		changes := schemycro.Diff(cur, des)
+		changes := diff.Changes(cur, des)
 		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeRange {
 			t.Errorf("%s: Diff = %v, want a change of the range type", opts, changes)
 		}
@@ -1020,7 +1021,7 @@ func TestAggregateChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Desired: %v", err)
 		}
-		changes := schemycro.Diff(cur, des)
+		changes := diff.Changes(cur, des)
 		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeFunction {
 			t.Errorf("%s: Diff = %v, want a change of the aggregate", tc.to, changes)
 		}
@@ -1088,7 +1089,7 @@ CREATE SEQUENCE seq;`
 		t.Fatalf("Desired: %v", err)
 	}
 	read := map[string]string{}
-	for _, ch := range schemycro.Diff(cur, des) {
+	for _, ch := range diff.Changes(cur, des) {
 		if ch.Kind == schemycro.ChangeComment && ch.From == "" {
 			read[ch.Object] = ch.To
 		}
@@ -1120,7 +1121,7 @@ func TestSequenceChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Desired: %v", err)
 		}
-		changes := schemycro.Diff(cur, des)
+		changes := diff.Changes(cur, des)
 		if len(changes) != 1 || changes[0].Kind != schemycro.ChangeSequence {
 			t.Errorf("%s: Diff = %v, want a change of the sequence", opts, changes)
 		}
@@ -1326,8 +1327,8 @@ func TestOnlineApplyFailsOnALock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := schemycro.Diff(before, after); len(diff) > 0 {
-		t.Errorf("a failed apply changed the schema: %v", diff)
+	if left := diff.Changes(before, after); len(left) > 0 {
+		t.Errorf("a failed apply changed the schema: %v", left)
 	}
 }
 
@@ -1717,7 +1718,7 @@ func TestReferencesToOtherSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := schemycro.Diff(before, otherAfter); len(diff) > 0 {
-		t.Errorf("the other schema changed: %v", diff)
+	if left := diff.Changes(before, otherAfter); len(left) > 0 {
+		t.Errorf("the other schema changed: %v", left)
 	}
 }

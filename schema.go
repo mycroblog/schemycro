@@ -698,16 +698,6 @@ type Rule struct {
 	Comment string
 }
 
-// findRule returns the rule of rules named name, or nil.
-func findRule(rules []*Rule, name string) *Rule {
-	for _, r := range rules {
-		if r.Name == name {
-			return r
-		}
-	}
-	return nil
-}
-
 // Policy is a PostgreSQL row-level security policy of a table.
 type Policy struct {
 	Name string

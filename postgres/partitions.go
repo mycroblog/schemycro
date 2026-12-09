@@ -13,7 +13,7 @@ import (
 func oldTable(table string) string { return "schemycro_old_" + table }
 
 // renameRecreated returns a copy of cur in which the tables that changes drop and add again (a
-// change of partitioning, see schemycro.Diff) have their temporary names (see oldTable),
+// change of partitioning, see diff.Changes) have their temporary names (see oldTable),
 // wherever cur names them, with the statements that rename them. The plan made from the copy
 // drops them under those names, and what reads or references them with them, and creates the
 // tables of des.
@@ -76,7 +76,7 @@ func renameRecreated(cur *schemycro.Schema, changes []schemycro.Change) (*schemy
 }
 
 // partitionViews returns copies of cur and des in which each partition shows the plan only
-// what it manages (see schemycro.Diff): a partition that keeps its partitioned table and bound
+// what it manages (see diff.Changes): a partition that keeps its partitioned table and bound
 // has no columns, which follow its partitioned table's, nor the constraints and indexes it has
 // from its partitioned table; a table that becomes a partition, or is detached to be attached
 // again, has of those only its checks and those that it has the same; a new partition has none

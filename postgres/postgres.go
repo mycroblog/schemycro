@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/schemycro"
+	"github.com/mycroblog/schemycro/internal/diff"
 	"github.com/mycroblog/schemycro/internal/seal"
 )
 
@@ -124,9 +125,9 @@ func (d *Dialect) Desired(ctx context.Context, dev *sql.Conn, ddl string) (*sche
 	return s, nil
 }
 
-// Diff implements schemycro.Dialect with schemycro.Diff.
+// Diff implements schemycro.Dialect.
 func (d *Dialect) Diff(current, desired *schemycro.Schema) []schemycro.Change {
-	return schemycro.Diff(current, desired)
+	return diff.Changes(current, desired)
 }
 
 // Apply implements schemycro.Dialect. It sets the search path to the dialect's schema and

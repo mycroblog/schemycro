@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-package schemycro
+package diff
 
 import (
 	"slices"
 	"strings"
+
+	"github.com/mycroblog/schemycro"
 )
 
 // commented is an object that can carry a comment: the name of the table, view or other object
@@ -20,13 +22,13 @@ type commented struct {
 // table, a view, a materialized view or a composite type), "constraint t.k" (of a table or a
 // domain), "index i", "trigger t.x", or the Signature of a function, a domain, a type or another
 // object that has one.
-func comments(s *Schema) []commented {
+func comments(s *schemycro.Schema) []commented {
 	var out []commented
 	add := func(table, key, comment string) { out = append(out, commented{table, key, comment, nil}) }
 	granted := func(table, key, comment string, privileges *[]string) {
 		out = append(out, commented{table, key, comment, privileges})
 	}
-	columns := func(owner string, cs []*Column) {
+	columns := func(owner string, cs []*schemycro.Column) {
 		for _, c := range cs {
 			granted(owner, "column "+owner+"."+c.Name, c.Comment, &c.Privileges)
 		}
@@ -53,7 +55,7 @@ func comments(s *Schema) []commented {
 			add(t.Name, "statistics "+st.Name, st.Comment)
 		}
 	}
-	view := func(kind string, v *View) {
+	view := func(kind string, v *schemycro.View) {
 		granted(v.Name, kind+" "+v.Name, v.Comment, &v.Privileges)
 		columns(v.Name, v.Columns)
 		for _, tg := range v.Triggers {
@@ -139,19 +141,19 @@ func privilegesText(p []string) string {
 
 // diffPrivileges lists the changes of the privileges of the objects both schemas have that can
 // have some, as diffComments does for comments.
-func diffPrivileges(current, desired *Schema) []Change {
+func diffPrivileges(current, desired *schemycro.Schema) []schemycro.Change {
 	cur := map[string]*[]string{}
 	for _, c := range comments(current) {
 		cur[c.key] = c.privileges
 	}
-	var out []Change
+	var out []schemycro.Change
 	for _, d := range comments(desired) {
 		c, ok := cur[d.key]
 		if !ok || c == nil || d.privileges == nil {
 			continue
 		}
 		if !slices.Equal(*c, *d.privileges) {
-			out = append(out, Change{Kind: ChangePrivileges, Table: d.table, Object: d.key,
+			out = append(out, schemycro.Change{Kind: schemycro.ChangePrivileges, Table: d.table, Object: d.key,
 				From: privilegesText(*c), To: privilegesText(*d.privileges)})
 		}
 	}
@@ -161,15 +163,15 @@ func diffPrivileges(current, desired *Schema) []Change {
 // diffComments lists the changes of the comments of the objects both schemas have. A change's
 // Table is the name of the table, view or other object the object is or belongs to, and Object
 // its key (see comments). The comment of an object that comes is part of its addition.
-func diffComments(current, desired *Schema) []Change {
+func diffComments(current, desired *schemycro.Schema) []schemycro.Change {
 	cur := map[string]string{}
 	for _, c := range comments(current) {
 		cur[c.key] = c.comment
 	}
-	var out []Change
+	var out []schemycro.Change
 	for _, d := range comments(desired) {
 		if c, ok := cur[d.key]; ok && c != d.comment {
-			out = append(out, Change{Kind: ChangeComment, Table: d.table, Object: d.key, From: c, To: d.comment})
+			out = append(out, schemycro.Change{Kind: schemycro.ChangeComment, Table: d.table, Object: d.key, From: c, To: d.comment})
 		}
 	}
 	return out
