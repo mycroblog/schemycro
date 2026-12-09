@@ -52,9 +52,10 @@ type Dialect interface {
 	Sealed(seal.Token)
 }
 
-// UnsupportedError reports a schema object that the library does not handle, such as a view.
+// UnsupportedError reports a schema object that the library does not handle, such as a foreign
+// table.
 type UnsupportedError struct {
-	// Kind is what the object is, such as "view" or "identity column".
+	// Kind is what the object is, such as "foreign table" or "text search parser".
 	Kind string
 	// Name is the object's name, qualified by its table where it belongs to one.
 	Name string

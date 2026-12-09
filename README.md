@@ -36,13 +36,14 @@ plan, err := d.Plan(current, desired)
 if err != nil { ... }
 for _, c := range plan.Changes {
 	if c.Destructive() {
-		return fmt.Errorf("refusing %s", c) // a dropped table or column
+		return fmt.Errorf("refusing %s", c) // it loses data, such as a dropped column
 	}
 }
 err = d.Apply(ctx, conn, plan)
 ```
 
-`plan.Statements` holds the SQL that `Apply` runs, so you can print it for a dry run.
+`plan.Statements` (and, for an [online plan](#online-plans-postgresql), `plan.AfterCommit`) hold the SQL that `Apply`
+runs, so you can print it for a dry run.
 
 If the schema or the database holds something schemycro does not handle (see [Limits](#limits)), `Desired` and
 `Inspect` return a `*schemycro.UnsupportedError` that names it. They never skip it silently.
@@ -223,8 +224,7 @@ transaction ends.
   Other connections cannot write in the meantime; whether they can read depends on the journal mode (in WAL mode
   they can). `Plan.Blocking` lists the tables that the plan rebuilds or reads in full.
 
-[Online plans](#online-plans-postgresql) shorten the locks on PostgreSQL. That work was done in the milestone
-[Online migration](https://github.com/mycroblog/schemycro/milestone/12).
+[Online plans](#online-plans-postgresql) shorten the locks on PostgreSQL.
 
 ### What can make a plan fail
 
@@ -333,7 +333,7 @@ promises: compare it, show it, but do not parse it.
   other than partitions, the partitions described above; operator family members outside its classes; and text
   search parsers and templates. On SQLite they are virtual tables of modules other than FTS5.
 - **Extensions are left alone.** Their objects are neither read nor refused. Create extensions before applying.
-- **Renames are a drop and an add, in v1.0.0 too.** Nothing tells a rename from a drop and an add, so renaming a
+- **Renames are a drop and an add.** Nothing tells a rename from a drop and an add, so renaming a
   table or a column loses its data; `Destructive()` reports the drop.
 - **Column order is not kept.** Columns are compared by name, and a new column goes last.
 - **Owners are not compared.** Neither are privileges granted by roles other than the object's owner. Privileges
