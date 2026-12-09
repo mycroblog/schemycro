@@ -9,14 +9,17 @@ permissions:
   contents: read
 
 jobs:
-  # The tests on each PostgreSQL version that CI covers (README, Database versions). What uses
-  # syntax of a later version skips itself on an earlier one.
+  # The tests on each PostgreSQL version that CI covers (README, Database versions), with the
+  # lowest Go that go.mod allows and with the latest. What uses syntax of a later version of
+  # PostgreSQL skips itself on an earlier one.
   test-postgres:
-    name: test (PostgreSQL ${{ matrix.postgres }})
+    name: test (PostgreSQL ${{ matrix.postgres }}, Go ${{ matrix.go }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        postgres: ["17", "18", "19"]
+        go: [go.mod, stable]
         include:
           - postgres: "17"
             image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -40,12 +43,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
+          go-version: ${{ matrix.go == 'stable' && 'stable' || '' }}
+      - run: go version
       - run: go vet ./...
       - run: go test -race ./...
 
   # The check that the ruleset of main and .github/release-check.sh require: the tests passed on
-  # every PostgreSQL version.
+  # every PostgreSQL version, with both versions of Go.
   test:
     if: always()
     needs: test-postgres
